@@ -2,6 +2,28 @@
 
 Groovebox 是在本机运行的网页版音乐播放器，可播放百度网盘、Google Drive、OneDrive、Dropbox、Box、pCloud、阿里云盘、115 网盘、123 云盘、光鸭云盘、媒体服务器和本地音乐。打开网页即可试听内置演示曲，无需登录。
 
+## macOS 安装
+
+打开对应芯片的 `.dmg`，把 **Groovebox.app** 拖入「应用程序」，然后双击打开。播放器自带运行环境和本地后台服务。安装包为本地构建，未经 Apple 公证。
+
+在安装了 Node.js 22.12 或更新版本的 Mac 上，从项目目录运行：
+
+```sh
+./scripts/package-mac.sh
+```
+
+脚本按 `package-lock.json` 安装依赖、构建播放器，并将 DMG 输出到 `dist/macos/`。默认使用当前 Node.js 的架构，也可运行 `./scripts/package-mac.sh arm64` 构建 Apple 芯片版，或运行 `./scripts/package-mac.sh x64` 构建 Intel 版。同版本、同架构的 DMG 会在新打包成功后更新。
+
+依赖已就绪时，可用 `npm run package:mac` 直接打包，或用 `npm run start:mac` 打开桌面窗口调试。
+
+桌面版的曲库、缓存和账户连接保存在 `~/Library/Application Support/Groovebox/`。网页版的曲库与设置可通过播放器的备份功能导入桌面版，本地音频文件需要重新导入。首次打开会建立独立的桌面版曲库。
+
+桌面版从 `~/Library/Application Support/Groovebox/server/.env` 读取网盘 OAuth 和外部工具配置，变量见 `.env.example`。支持本机回调的网盘可使用 `http://127.0.0.1:15187` 加对应的 `/api/.../callback` 路径。百度网盘使用设备授权或授权码。Google Drive 请使用浏览器版完成 Google 登录并播放，Google OAuth 要求使用系统浏览器等受支持的登录环境。 [Google OAuth 政策](https://developers.google.com/identity/protocols/oauth2/policies#use-secure-browsers)
+
+桌面版可用 `FFMPEG_PATH` 指向 FFmpeg。连接 SMB 时，在同一个 `.env` 中将 `SMB_PYTHON` 指向已安装 `smbprotocol` 的 Python 解释器的绝对路径。
+
+如果默认端口 `15187` 已被占用，可以在桌面版 `.env` 中设置 `GROOVEBOX_DESKTOP_PORT`。更换端口会使用新的本地曲库存储和 OAuth 回调地址。
+
 ## 启动
 
 使用 Node.js 22.9 或更新版本。在本目录运行：

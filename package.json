@@ -8,7 +8,9 @@
     "build": "node scripts/build.mjs",
     "test": "node --test test/*.test.mjs",
     "test:e2e": "playwright test",
-    "prestart": "npm run build"
+    "prestart": "npm run build",
+    "start:mac": "npm run build && electron .",
+    "package:mac": "npm run build && node scripts/package-mac.mjs"
   },
   "dependencies": {
     "fast-xml-parser": "^5.12.1",
@@ -17,10 +19,13 @@
     "yaml": "^2.9.1"
   },
   "devDependencies": {
+    "@electron/packager": "20.3.1",
     "@playwright/test": "^1.65.1",
+    "electron": "45.6.2",
     "esbuild": "^0.28.2"
   },
   "engines": {
     "node": ">=22.9.0"
-  }
+  },
+  "main": "desktop/main.mjs"
 }

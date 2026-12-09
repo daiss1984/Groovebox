@@ -66,11 +66,21 @@ const mime = {
 };
 const host = process.env.HOST || '127.0.0.1';
 const port = Number(process.env.PORT || 5187);
-const server = createServer(async (req, res) => {
+const desktopToken = process.env.GROOVEBOX_DESKTOP_TOKEN;
+export const server = createServer(async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
   try {
     const url = new URL(req.url, 'http://localhost');
+    if (desktopToken) {
+      const crossSite = ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site']);
+      const oauthReturn = req.method === 'GET' && req.headers['sec-fetch-mode'] === 'navigate' &&
+        req.headers['sec-fetch-dest'] === 'document' &&
+        (url.pathname === '/' || /^\/api\/[a-z0-9]+\/callback$/.test(url.pathname) ||
+          url.pathname === '/api/sources/plex-auth/return');
+      if (req.headers.host !== host + ':' + port || req.headers['x-groovebox-desktop'] !== desktopToken ||
+          (crossSite && !oauthReturn)) return res.writeHead(403).end();
+    }
     for (const handle of requestHandlers) {
       if (await handle(req, res, url)) return;
     }
@@ -111,4 +121,6 @@ const server = createServer(async (req, res) => {
     res.writeHead(error instanceof URIError ? 400 : 500).end();
   }
 });
-server.listen(port, host, () => console.log('Groovebox: http://' + host + ':' + server.address().port));
+if (!desktopToken) {
+  server.listen(port, host, () => console.log('Groovebox: http://' + host + ':' + server.address().port));
+}
