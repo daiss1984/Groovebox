@@ -69,6 +69,17 @@ test('restores the interface language from a backup and accepts older backup fil
   await restore({ language: 'ko' });
   await expect(language).toHaveValue('ko');
   await expect(page.getByRole('heading', { name: '설정', exact: true })).toBeVisible();
+
+  for (const [contents, message] of [
+    ['{', '백업을 읽지 못했습니다.'],
+    ['null', 'Groovebox에서 지원하는 백업을 선택하세요.'],
+  ]) {
+    await upload.setInputFiles({
+      name: 'invalid-backup.json', mimeType: 'application/json', buffer: Buffer.from(contents),
+    });
+    await expect(page.locator('#toast')).toHaveText(message);
+    await expect(language).toHaveValue('ko');
+  }
 });
 
 for (const locale of [

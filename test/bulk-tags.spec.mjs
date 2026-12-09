@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { updateBuffer } from 'music-metadata';
 
 const names = ['A', 'B', 'C'];
+const taggedTitle = name => name + ' Tagged';
 const action = (page, name) => page.locator('#content [data-action=' + name + ']');
 const row = (page, title) => page.locator('#content tr').filter({ has: page.getByRole('button', { name: title, exact: true }) });
 
@@ -24,7 +25,7 @@ async function taggedWave(name) {
   wave.write('data', 36);
   wave.writeUInt32LE(pcmBytes, 40);
   const year = { A: 2005, B: 1999 }[name];
-  return Buffer.from(await updateBuffer(wave, { title: 'Tagged ' + name, artist: 'Fixture', album: 'Fixture ' + name,
+  return Buffer.from(await updateBuffer(wave, { title: taggedTitle(name), artist: 'Fixture', album: 'Fixture ' + name,
     genre: 'Ambient', ...(year && { year }), ...(name === 'B' && { albumartist: 'Fixture Ensemble' }) }));
 }
 
@@ -81,7 +82,7 @@ test('reads visible cloud tags in bounded ranges, cancels a pending read and ski
 
     await row(page, 'A 未知艺人').locator('[data-action=track-menu]').press('Enter');
     await dialog.locator('[data-action=read-tags]').press('Enter');
-    await expect(row(page, 'Tagged A Fixture')).toBeVisible();
+    await expect(row(page, taggedTitle('A') + ' Fixture')).toBeVisible();
     const savedProbes = file('A').probes.length;
 
     await action(page, 'read-tags-bulk').press('Enter');
@@ -103,12 +104,12 @@ test('reads visible cloud tags in bounded ranges, cancels a pending read and ski
       expect(probes.every(range => range && range[1] - range[0] + 1 <= 65_536)).toBe(true);
       expect(probes.some(([start]) => start > data.length / 2)).toBe(true);
       expect(probes.reduce((total, [start, end]) => total + end - start + 1, 0)).toBeLessThan(data.length / 4);
-      await expect(row(page, 'Tagged ' + name + ' Fixture').getByRole('cell', { name: 'Fixture ' + name, exact: true })).toBeVisible();
+      await expect(row(page, taggedTitle(name) + ' Fixture').getByRole('cell', { name: 'Fixture ' + name, exact: true })).toBeVisible();
     }
     expect(file('A').probes).toHaveLength(savedProbes);
     await expect(action(page, 'read-tags-bulk')).toBeDisabled();
     await page.reload();
-    await expect(row(page, 'Tagged C Fixture')).toBeVisible();
+    await expect(row(page, taggedTitle('C') + ' Fixture')).toBeVisible();
     await expect(action(page, 'read-tags-bulk')).toBeDisabled();
     await page.locator('#sidebar [data-nav=albums]').press('Enter');
     await page.getByRole('combobox', { name: '排序', exact: true }).selectOption('release-year');

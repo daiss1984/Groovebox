@@ -1,4 +1,6 @@
-export function createListenBrainzPlayback({ send, onError = () => {}, clock = Date.now, makeId = () => crypto.randomUUID() }) {
+import { createUuid } from './uuid.js';
+
+export function createListenBrainzPlayback({ send, onError = () => {}, clock = Date.now, makeId = createUuid }) {
   let enabled = false;
   let selection;
   return {

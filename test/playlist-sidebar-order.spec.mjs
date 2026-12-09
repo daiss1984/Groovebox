@@ -118,7 +118,9 @@ test('reorders local playlists while retaining the current playlist and playback
   await page.goto('/#playlist%2Fsecond');
   const entries = page.locator('#playlist-nav button');
   await expect(entries).toHaveText(['深夜', '日光', '海风']);
-  await page.locator('#content').getByRole('button', { name: '全部播放', exact: true }).press('Enter');
+  const playAll = page.locator('#content').getByRole('button', { name: '全部播放', exact: true });
+  await expect(playAll).toBeEnabled();
+  await playAll.press('Enter');
   const audio = page.locator('#audio');
   await expect.poll(() => audio.evaluate(element => element.currentTime)).toBeGreaterThan(0.1);
   const source = await audio.evaluate(element => element.currentSrc);

@@ -28,7 +28,7 @@ test('changes lyric weights across queue preview, lyrics panel and immersive pla
 
   await audio.evaluate(element => { element.currentTime = 3.7; });
   await expect(current.locator('.current-word')).toHaveText('微光');
-  await expect(current.locator('.current-word')).toHaveCSS('text-decoration-line', 'underline');
+  await expect(page.locator('html')).toHaveAttribute('data-lyric-word-mode', 'opacity-gradient');
   await expect(current.locator('.current-word')).toHaveCSS('font-weight', '550');
   await now.getByRole('button', { name: '播放队列', exact: true }).press('Enter');
   await expect(now.locator('[data-lyric-preview]')).toHaveText('远山 微光');

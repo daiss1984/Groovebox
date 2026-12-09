@@ -115,12 +115,13 @@ test('only opens playback details on track selection when enabled, and retains t
   await setting.press('Space');
   await expect(setting).toBeChecked();
   await songs.press('Enter');
+  await page.getByRole('combobox', { name: '排序', exact: true }).selectOption('title');
   await track('Blue Static').press('Enter');
   await expect(detail.getByRole('heading', { name: 'Blue Static' })).toBeVisible();
   await expect(page.locator('#player-toggle')).toHaveAccessibleName('暂停');
   await detail.getByRole('button', { name: '关闭沉浸播放' }).press('Enter');
   await page.getByRole('button', { name: '下一首', exact: true }).press('Enter');
-  await expect(page.locator('#player-title')).toHaveText('Soft Signal');
+  await expect(page.locator('#player-title')).toHaveText('Golden Haze');
   await expect(detail).toHaveCount(0);
 
   await page.reload();

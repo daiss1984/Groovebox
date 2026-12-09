@@ -145,6 +145,7 @@ test('imports local WAV and timed LRC, then plays both after browser reload', as
     { name: '录音室 - 雨中.wav', mimeType: 'audio/wav', buffer: testWav(8) },
     { name: '录音室 - 雨中.lrc', mimeType: 'text/plain', buffer: Buffer.from('[00:00.00]第一行歌词\n[00:04.00]第二行歌词\n') },
   ]);
+  await expect(page.getByRole('button', { name: '恢复备份', exact: true })).toHaveCount(0);
   await nav(page, 'songs').click();
   const imported = row(page, '雨中 录音室');
   await expect(imported).toBeVisible();
@@ -259,9 +260,15 @@ test('exports and restores favorites and theme across browser profiles', async (
   const context = await browser.newContext();
   try {
     const restored = await context.newPage();
-    await restored.goto(page.url());
-    await expect(restored.getByRole('heading', { name: '设置' })).toBeVisible();
-    await restored.locator('#restore-file').setInputFiles(await download.path());
+    await restored.goto('/');
+    await expect(restored.getByText('本地歌曲保存在各自的浏览器里。', { exact: false })).toBeVisible();
+    const [chooser] = await Promise.all([
+      restored.waitForEvent('filechooser'),
+      restored.getByRole('button', { name: '恢复备份', exact: true }).click(),
+    ]);
+    await chooser.setFiles(await download.path());
+    await expect(restored.locator('#toast')).toHaveText('备份已恢复。');
+    await nav(restored, 'settings').click();
     await expect(restored.getByRole('button', { name: '雾紫' })).toHaveClass(/active/);
     await nav(restored, 'favorites').click();
     await expect(row(restored, 'Blue Static Nova Lane')).toBeVisible();

@@ -180,6 +180,10 @@ export const translations = {
   'Recommended Server Albums': ['サーバーのおすすめアルバム', '서버 추천 앨범'],
   'Your Cloud Music Library': ['クラウド音楽ライブラリ', '클라우드 음악 보관함'],
   'Connect a cloud drive to play your music collection anywhere.': ['クラウドドライブを接続すると、どこからでも音楽を再生できます。', '클라우드 드라이브를 연결하면 어디서나 음악을 들을 수 있습니다.'],
+  'Local songs are stored in each browser. When switching browsers, you can restore playlists, favorites, and settings from a backup before importing your audio again.': [
+    'ローカルの曲はブラウザーごとに保存されます。ブラウザーを変更した場合は、プレイリスト、お気に入り、設定をバックアップから復元してから、音声を再インポートできます。',
+    '로컬 곡은 브라우저마다 저장됩니다. 브라우저를 바꿀 때는 백업에서 재생목록, 즐겨찾기, 설정을 복원한 후 오디오를 다시 가져올 수 있습니다.',
+  ],
   'Play Now': ['今すぐ再生', '지금 재생'],
   'Connect Cloud Drive': ['クラウドドライブに接続', '클라우드 드라이브 연결'],
   'Import Music': ['音楽をインポート', '음악 가져오기'],
@@ -488,7 +492,10 @@ export const translations = {
   'Genres to keep intact': ['分割しないジャンル名', '분리하지 않을 장르 이름'],
   'Enter one full genre label per line, such as R&B／ソウル. Rules affect categorization and search.': ['R&B／ソウルなど、完全なジャンル名を1行に1つ入力してください。ルールは分類と検索に適用されます。', 'R&B／소울 같은 전체 장르 이름을 한 줄에 하나씩 입력하세요. 규칙은 분류와 검색에 적용됩니다.'],
   'Save genre rules': ['ジャンルのルールを保存', '장르 규칙 저장'],
-  'Backups include playlists, favorites, playback history and settings. Local audio files are stored in this browser.': ['バックアップにはプレイリスト、お気に入り、再生履歴、設定が含まれます。ローカルの音声ファイルはこのブラウザーに保存されます。', '백업에는 재생목록, 즐겨찾기, 재생 기록 및 설정이 포함됩니다. 로컬 오디오 파일은 이 브라우저에 저장됩니다.'],
+  'Restoring a backup replaces your current playlists, favorites, playback history, and any settings included in the backup. To move your local songs, import the original audio files again.': [
+    'バックアップを復元すると、現在のプレイリスト、お気に入り、再生履歴、およびバックアップに含まれる設定が上書きされます。ローカルの曲を移すには、元の音声ファイルを再インポートしてください。',
+    '백업을 복원하면 현재 재생목록, 즐겨찾기, 재생 기록과 백업에 포함된 설정이 바뀝니다. 로컬 곡을 옮기려면 원본 오디오 파일을 다시 가져오세요.',
+  ],
   'Export backup': ['バックアップをエクスポート', '백업 내보내기'],
   'Restore backup': ['バックアップを復元', '백업 복원'],
   'Settings': ['設定', '설정'],
@@ -810,4 +817,8 @@ export const translations = {
   '{name} connected.': ['{name} に接続しました。', '{name}에 연결했습니다.'],
   '{name} authorization canceled.': ['{name} の認証をキャンセルしました。', '{name} 인증을 취소했습니다.'],
   'Could not authorize {name}. Try again.': ['{name} の認証に失敗しました。もう一度お試しください。', '{name} 인증에 실패했습니다. 다시 시도하세요.'],
+  'This browser is missing the local audio for {tracks}. Import the original files or folder the same way as before.': [
+    'このブラウザーには {tracks}分のローカル音声がありません。元のファイルやフォルダーを以前と同じ方法でインポートしてください。',
+    '이 브라우저에 {tracks}의 로컬 오디오가 없습니다. 원본 파일 또는 폴더를 이전과 같은 방식으로 가져오세요.',
+  ],
 };

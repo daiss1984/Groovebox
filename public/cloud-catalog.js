@@ -1,3 +1,5 @@
+import { createUuid } from './uuid.js';
+
 const databaseName = 'groovebox.cloud-catalog';
 const catalogStore = 'sourceCatalogs';
 const controlStore = 'catalogControl';
@@ -42,15 +44,6 @@ const validSource = isCloudCatalogSourceId;
 
 function validRevision(revision) {
   return typeof revision === 'string' && uuid.test(revision);
-}
-
-function newRevision() {
-  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  bytes[6] = (bytes[6] & 0x0f) | 0x40;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const hex = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
-  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
 }
 
 function plainObject(value) {
@@ -116,6 +109,17 @@ function validateSnapshots(sourceId, snapshots) {
       throw invalid('Invalid cloud catalog folder');
     }
     folders.add(path);
+  }
+}
+
+export function isPortableInlineCatalogIndex(sourceId, snapshots) {
+  // Only version 8 source IDs identify the same media server account on another device.
+  if (typeof sourceId !== 'string' || sourceId[14] !== '8' || !sourceUuid.test(sourceId)) return false;
+  try {
+    validateSnapshots(sourceId, snapshots);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -343,7 +347,7 @@ export async function commitCloudCatalog(sourceId, { tracks, snapshots } = {}, {
   const record = await scopedTransaction('readwrite', signal, expectedScope, (store, receive, complete) => {
     receive(store.get(sourceId), current => {
       checkExpected(sourceId, expectedRevision, current && storedRecord(current));
-      const updated = { sourceId, revision: newRevision(), ...metadata };
+      const updated = { sourceId, revision: createUuid(), ...metadata };
       store.put(updated);
       complete(updated);
     });
@@ -367,7 +371,7 @@ export async function updateCloudCatalogTracks(sourceId, { upsert = [], remove =
       const tracks = new Map(current.tracks.map(track => [track.id, track]));
       for (const id of removals) tracks.delete(id);
       for (const [id, track] of additions) tracks.set(id, track);
-      const updated = { ...current, revision: newRevision(), tracks: [...tracks.values()] };
+      const updated = { ...current, revision: createUuid(), tracks: [...tracks.values()] };
       store.put(updated);
       complete(updated);
     });
@@ -402,7 +406,7 @@ function checkReplacement(current, expected, all) {
 
 function revisedRecords(incoming) {
   return [...incoming].map(([sourceId, record]) =>
-    ({ sourceId, revision: newRevision(), tracks: record.tracks, snapshots: record.snapshots }));
+    ({ sourceId, revision: createUuid(), tracks: record.tracks, snapshots: record.snapshots }));
 }
 
 function readRecords(store, receive, next) {
@@ -485,7 +489,7 @@ export async function prepareCloudCatalogRestore(records, {
       if (head.pending) throw new CloudCatalogError('cloud-catalog-restore-pending', 'A cloud catalog restore is pending');
       readRecords(store, receive, current => {
         checkReplacement(catalogMap(current), expected, true);
-        const id = newRevision();
+        const id = createUuid();
         const scope = restoreScope(id);
         const stateText = candidate === undefined ? undefined : JSON.stringify({ ...candidate, [stateScopeMarker]: scope });
         const pending = { id, scope, records: revisedRecords(incoming), revisions: [...expected],

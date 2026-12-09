@@ -6,11 +6,12 @@ import { normalizeStreamBitrates, preferredStreamBitrate, streamBitrates, suppor
 import { describePlaybackEncoding } from './audio-encoding.js';
 import { createPlaybackCheckins } from './playback-checkins.js';
 import { createListenBrainzPlayback } from './listenbrainz-playback.js';
+import { createUuid } from './uuid.js';
 import { demoTracks } from './demo.js';
 import { indexedCloudFolders, indexedCloudRoots, scanCloudFolders } from './cloud-scan.js';
 import { CloudCatalogError, readCloudCatalogs, commitCloudCatalog, replaceCloudCatalogs, subscribeCloudCatalogs,
   updateCloudCatalogTracks, readCloudCatalogState, readCloudCatalogControl, legacyCloudCatalogScope,
-  prepareCloudCatalogRestore, finalizeCloudCatalogRestore, cancelCloudCatalogRestore } from './cloud-catalog.js';
+  prepareCloudCatalogRestore, finalizeCloudCatalogRestore, cancelCloudCatalogRestore, isPortableInlineCatalogIndex } from './cloud-catalog.js';
 import { recoverCloudCatalogState, readScopedAppState, parseScopedAppState, withCatalogRestoreLock } from './catalog-recovery.js';
 import { catalogSourceId, catalogNeedsDatabase, catalogGroups, catalogMetadata, inlineCloudState, mergeCloudState } from './cloud-catalog-state.js';
 import { compileFilenamePattern, defaultFilenamePattern } from './source-filename.js';
@@ -980,6 +981,7 @@ function directAlbumRecommendations() {
 }
 function home() {
   const tracks = library();
+  const emptyPersonalLibrary = !locals.length && !state.tracks.some(track => track.provider !== 'demo');
   const recent = statTracks().filter(track => !state.removedLibraryTracks.has(track.id) &&
     !state.settings.hiddenLibrarySources.has(librarySourceId(track)));
   const { choice, featured } = recommendedMusic(tracks);
@@ -988,10 +990,14 @@ function home() {
     caption: (album && albumArtistForTrack(track)) || trackFieldLabel(track, 'artist'), track }));
   return '<section class="hero"><div class="eyebrow">' + icon('disc-3') +
     ' GROOVEBOX</div><h1>' + t('你的云端唱片室', 'Your Cloud Music Library') + '</h1><p>' +
-    t('连接网盘，随时播放你的音乐收藏。', 'Connect a cloud drive to play your music collection anywhere.') + '</p><div class="actions">' +
+    (emptyPersonalLibrary
+      ? t('本地歌曲保存在各自的浏览器里。换浏览器时，可以先用备份恢复歌单、收藏和设置，再重新导入音频。',
+        'Local songs are stored in each browser. When switching browsers, you can restore playlists, favorites, and settings from a backup before importing your audio again.')
+      : t('连接网盘，随时播放你的音乐收藏。', 'Connect a cloud drive to play your music collection anywhere.')) + '</p><div class="actions">' +
     (tracks.length ? btn(t('立即播放', 'Play Now'), 'play', 'play-library', '', true) :
       btn(t('连接网盘', 'Connect Cloud Drive'), 'cloud', 'open-sources', '', true)) +
-    btn(t('导入音乐', 'Import Music'), 'folder-up', 'import-files') + '</div></section>' +
+    btn(t('导入音乐', 'Import Music'), 'folder-up', 'import-files') +
+    (emptyPersonalLibrary ? btn(t('恢复备份', 'Restore backup'), 'upload', 'restore') : '') + '</div></section>' +
     (featured.length ? '<section class="section" aria-labelledby="featured-heading"><div class="section-head"><h2 id="featured-heading">' +
       (onlyAlbums ? t('精选专辑', 'Featured Albums') : t('推荐音乐', 'Recommended Music')) +
       '</h2><button data-nav="' + (onlyAlbums ? 'albums' : 'songs') + '">' + t('查看全部', 'View All') + '</button></div>' +
@@ -1010,6 +1016,17 @@ function playlistSearch() {
   const label = t('搜索此歌单', 'Search this playlist');
   return '<div class="download-filters"><label>' + label + '<input id="playlist-search" type="search" aria-label="' +
     label + '" value="' + esc(playlistQuery) + '"></label></div>';
+}
+function playlistMissingLocalAudio(playlist, tracks) {
+  const available = new Set(tracks.filter(track => track.provider === 'local').map(track => track.id));
+  const missing = new Set(playlist.tracks.filter(id => typeof id === 'string' && id.startsWith('local:') && !available.has(id)));
+  if (!missing.size) return '';
+  const message = t('此浏览器缺少歌单中 {tracks}的本地音频。请按原来的方式重新导入文件或文件夹。',
+    'This browser is missing the local audio for {tracks}. Import the original files or folder the same way as before.',
+    { tracks: trackCount(missing.size) });
+  return '<aside class="setting-card"><p>' + esc(message) + '</p><div class="actions">' +
+    btn(t('导入音乐', 'Import Music'), 'folder-up', 'import-files') +
+    btn(t('扫描本地文件夹', 'Scan Local Folder'), 'folder-tree', 'import-folder') + '</div></aside>';
 }
 function playlistContexts(playlist, entries, revision) {
   if (!state.settings.rememberPlaylistPosition) return;
@@ -2225,7 +2242,7 @@ function render() {
     const folderMatches = route === 'search' ? searchFolderResults() : [];
     const title = playlist?.name || labels[route] || localFolder?.name ||
       (['artist', 'album', 'genre'].includes(section) ? groupLabel(section, name, tracks) : name) || labels.songs;
-    let actions = tracks.length ? btn(t('全部播放', 'Play All'), 'play', 'play-view', '', true) : '';
+    let actions = tracks.length ? btn(t('全部播放', 'Play All'), 'play', 'play-view', ready ? '' : 'disabled', true) : '';
     if (section === 'artist' && tracks.length) {
       actions += btn(t('随机播放该艺人', 'Shuffle This Artist'), 'shuffle', 'shuffle-artist');
     }
@@ -2279,11 +2296,12 @@ function render() {
       ? t('未知专辑艺人', 'Unknown album artist') : '';
     const creditLinks = section === 'album' ? albumArtistLinks(tracks) : '';
     const countLabel = tracks.length || !artistAlbums ? trackCount(tracks.length) : '';
+    const missingLocalAudio = playlist ? playlistMissingLocalAudio(playlist, tracks) : '';
     content.innerHTML = head(title, [countLabel, !creditLinks && albumCredit].filter(Boolean).join(' · '), actions, creditLinks) +
       bulkTagStatusMarkup() + artistArtwork + albumArtwork + (route === 'offline' ? downloadedControls() : '') +
       (route === 'songs' && scanJob?.library ? scanStatusMarkup() : '') +
-      (playlist ? playlistDownloadStatus(playlist) + playlistSearch() : '') + folderMarkup + genreMarkup +
-      (arranged.length || !(folderMarkup || genreMarkup || artistAlbums) ?
+      (playlist ? playlistDownloadStatus(playlist) + playlistSearch() + missingLocalAudio : '') + folderMarkup + genreMarkup +
+      (arranged.length || !(folderMarkup || genreMarkup || artistAlbums || missingLocalAudio) ?
         (playlist ? playlistTrackRows : trackRows)(arranged, { emptyMessage, reordering, discGroups,
           playlistContexts: playlist && localPlaylistContexts(playlist, arranged) }) : '') + artistAlbums;
   }
@@ -3461,7 +3479,7 @@ function overviewPlaylists() {
   });
 }
 function createLocalPlaylist(name, tracks) {
-  const list = { id: crypto.randomUUID(), name, tracks };
+  const list = { id: createUuid(), name, tracks };
   state.playlists.unshift(list);
   return list;
 }
@@ -4058,8 +4076,8 @@ function renderSettings() {
           'Enter one full genre label per line, such as R&B／ソウル. Rules affect categorization and search.')}</p>
         <div class="actions"><button type="submit" class="btn">${t('保存分类规则', 'Save genre rules')}</button></div>
       </form>
-      <p>${t('备份包含歌单、收藏、播放历史和设置。本地歌曲文件保存在当前浏览器中。',
-        'Backups include playlists, favorites, playback history and settings. Local audio files are stored in this browser.')}</p>
+      <p>${t('恢复备份会替换当前的歌单、收藏、播放历史和备份中包含的设置。要迁移本地歌曲，请重新导入原音频文件。',
+        'Restoring a backup replaces your current playlists, favorites, playback history, and any settings included in the backup. To move your local songs, import the original audio files again.')}</p>
       <div class="actions">
         ${btn(t('导出备份', 'Export backup'), 'download', 'export')}
         ${btn(t('恢复备份', 'Restore backup'), 'upload', 'restore')}
@@ -4550,7 +4568,7 @@ function clearLyricsCache(options) {
   const previous = [...matchedLyrics];
   const previousEpoch = lyricCacheEpoch;
   try {
-    lyricCacheEpoch = crypto.randomUUID();
+    lyricCacheEpoch = createUuid();
     localStorage.setItem(lyricCacheEpochKey, lyricCacheEpoch);
   } catch {
     lyricCacheEpoch = previousEpoch;
@@ -5623,7 +5641,7 @@ const listenBrainzPlayback = createListenBrainzPlayback({
 });
 
 const recordPlaybackHistory = createPlaybackHistoryRecorder(event => {
-  state.history.unshift({ ...event, event: crypto.randomUUID() });
+  state.history.unshift({ ...event, event: createUuid() });
   if (state.history.length > historyLimit) state.history.pop();
   save();
   if (['home', 'history', 'timeline', 'frequent'].includes(route)) render();
@@ -7064,14 +7082,6 @@ function discardCloudBackupRetry() {
   rememberPendingCloudBackup(pending, false);
   void loadCloudBackupList(view, t('已清除本机重试记录。', 'Local retry cleared.'));
 }
-function newCloudBackupId() {
-  if (crypto.randomUUID) return crypto.randomUUID();
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  bytes[6] = (bytes[6] & 15) | 64;
-  bytes[8] = (bytes[8] & 63) | 128;
-  const hex = [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
-  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
-}
 function cloudSnapshotSummary(snapshot, skipped = snapshot.tracks.filter(track => !track.file).length) {
   return t('歌单 {playlists} 个，收藏 {favorites} 首，曲目记录 {tracks} 条。其中 {skipped} 条缺少可恢复的曲目引用。',
     '{playlists} playlists, {favorites} favorites, and {tracks} track records. {skipped} track records have no restorable reference.',
@@ -7091,7 +7101,7 @@ function previewCloudBackupUpload() {
     const retry = readPendingCloudBackup(scope);
     if (retry) view.upload = retry;
     else {
-      const operation = newCloudBackupId();
+      const operation = createUuid();
       const tracks = allTracks();
       const verifiedFiles = new Map();
       const prefix = scope.provider + ':';
@@ -7536,7 +7546,7 @@ async function importPlaybackHistory(file) {
 async function restoreBackup(file) {
   try {
     const backup = JSON.parse(await file.text());
-    if (backup.version !== 1 || !Array.isArray(backup.playlists)) {
+    if (backup?.version !== 1 || !Array.isArray(backup.playlists)) {
       throw new InterfaceError('没有识别到可用的 Groovebox 备份', 'This is not a supported Groovebox backup.');
     }
     if (restoringCatalog) return;
@@ -7545,6 +7555,8 @@ async function restoreBackup(file) {
     const tracks = (Array.isArray(backup.tracks) ? backup.tracks : []).filter(validCloudTrack);
     const snapshots = backup.scanSnapshots && typeof backup.scanSnapshots === 'object' && !Array.isArray(backup.scanSnapshots)
       ? backup.scanSnapshots : {};
+    const portableSnapshots = Object.fromEntries(Object.entries(snapshots).filter(([id, index]) =>
+      isPortableInlineCatalogIndex(id, index)));
     const externalize = catalogNeedsDatabase(tracks, snapshots);
     if (!externalize && !cloudCatalogs.size && cloudCatalogScope === legacyCloudCatalogScope) {
       restoringCatalog = true;
@@ -7553,7 +7565,7 @@ async function restoreBackup(file) {
         hasSettings = await withCatalogRestoreLock(async () => {
           await assertActiveStateScope();
           requireCurrentPlaylistStorage();
-          return applyPortableBackup(backup, tracks, {});
+          return applyPortableBackup(backup, tracks, portableSnapshots);
         });
       } finally { restoringCatalog = false; }
       finishPortableBackup(hasSettings);
@@ -7573,15 +7585,17 @@ async function restoreBackup(file) {
         const previous = [...cloudCatalogs.values()];
         const originScope = cloudCatalogScope;
         const knownFolders = new Set(Array.isArray(backup.indexedCatalogSources) ? backup.indexedCatalogSources : []);
-        const incoming = [...catalogGroups(tracks)].filter(([id]) => externalize || cloudCatalogs.has(id))
-          .map(([sourceId, entries]) => ({
-            sourceId, tracks: [...new Map(entries.map(track => [track.id, savedTrack(track)])).values()],
-            snapshots: knownFolders.has(sourceId) ? snapshots[sourceId] || [] : [],
+        const groups = catalogGroups(tracks);
+        const sourceIds = new Set([...groups.keys(), ...Object.keys(portableSnapshots)]);
+        const incoming = [...sourceIds].filter(id => externalize || cloudCatalogs.has(id))
+          .map(sourceId => ({
+            sourceId, tracks: [...new Map((groups.get(sourceId) || []).map(track => [track.id, savedTrack(track)])).values()],
+            snapshots: portableSnapshots[sourceId] ?? (knownFolders.has(sourceId) ? snapshots[sourceId] || [] : []),
           }));
         const expectedRevisions = new Map(previous.map(record => [record.sourceId, record.revision]));
         for (const { sourceId } of incoming) if (!expectedRevisions.has(sourceId)) expectedRevisions.set(sourceId, null);
         const proposed = new Map(incoming.map(record => [record.sourceId, record]));
-        const merged = mergeCloudState(tracks, {}, proposed);
+        const merged = mergeCloudState(tracks, portableSnapshots, proposed);
         const candidate = portableBackupValue(backup, merged.tracks, merged.scanSnapshots, state);
         const compact = catalogMetadata(serializableAppState(candidate.value, {
           records: proposed, dates: candidate.dates, catalogEdits: [],
@@ -7625,8 +7639,9 @@ async function restoreBackup(file) {
     }
     finishPortableBackup(hasSettings);
   } catch (error) {
+    const fallback = t('无法读取备份。', 'Could not read the backup.');
     announce(error instanceof CloudCatalogError ? catalogErrorMessage(error) :
-      displayError(error, t('无法读取备份。', 'Could not read the backup.')));
+      error instanceof SyntaxError ? fallback : displayError(error, fallback));
   }
 }
 async function discardIncompleteCatalogRestore() {
@@ -8880,8 +8895,8 @@ if (restored.length) {
 } else if (unopened && state.settings.demos) {
   await player.load(demoTracks, 0, false);
 }
-render();
 ready = true;
+render();
 if (cloudCatalogStartupError) announce(catalogErrorMessage(cloudCatalogStartupError));
 void flushCloudCatalogEdits();
 refreshCurrentArtwork();

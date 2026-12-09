@@ -1,6 +1,8 @@
+import { createUuid } from './uuid.js';
+
 const intervalMs = 10_000;
 
-export function createPlaybackCheckins({ resolveEndpoint, send, now = () => performance.now(), makeId = () => crypto.randomUUID() }) {
+export function createPlaybackCheckins({ resolveEndpoint, send, now = () => performance.now(), makeId = createUuid }) {
   let enabled = false;
   let current;
   let sending = false;
