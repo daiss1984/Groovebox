@@ -41,11 +41,11 @@ const icons = await Promise.all([...names].filter((name) => files.has((aliases[n
 await writeFile(new URL('icons.svg', publicDir), '<svg xmlns="http://www.w3.org/2000/svg"><!-- Lucide, ISC --><defs>' + icons.join('') + '</defs></svg>');
 
 const shell = [
-  'index.html', 'style.css', 'icons.svg', 'assets/hero.jpg', 'app.js', 'locale.js', 'translations.js', 'player.js', 'equalizer-settings.js', 'track-preload.js', 'play-button-color.js', 'demo.js',
+  'index.html', 'style.css', 'icons.svg', 'assets/hero.jpg', 'app.js', 'locale.js', 'translations.js', 'player.js', 'keyboard-shortcuts.js', 'equalizer-settings.js', 'track-preload.js', 'play-button-color.js', 'demo.js',
   'cloud-scan.js', 'cloud-catalog.js', 'cloud-catalog-state.js', 'catalog-recovery.js', 'source-filename.js', 'genres.js', 'library.js', 'media-storage.js', 'karaoke-formats.js', 'offline.js', 'offline-policy.js', 'image-cache-client.js', 'cast-sleep.js', 'stream-bitrate.js', 'audio-encoding.js',
   'playback-checkins.js', 'listenbrainz-playback.js', 'playback-history.js', 'playlist-download.js', 'playlist-cache-pass.js', 'playlist-sync.js', 'playlist-resume.js', 'playlist-overview.js', 'track-sort.js', 'cloud-playlist-snapshot.js', 'm3u.js', 'remote-metadata.js', 'metadata.bundle.js',
   'lyricsfile.js', 'lyricsfile-yaml.bundle.js', 'lyric-word-render.js', 'opus-output-gain.js', 'assets/opus-gain-probe.opus',
-  'uuid.js',
+  'uuid.js', 'audius.js', 'radio.js',
 ];
 const digests = await Promise.all(shell.map(async file =>
   createHash('sha256').update(await readFile(new URL(file, publicDir))).digest('hex')));

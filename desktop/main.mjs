@@ -47,7 +47,11 @@ async function startServer() {
 }
 
 async function openPlayer() {
-  if (playerWindow) return playerWindow.focus();
+  if (playerWindow) {
+    if (playerWindow.isMinimized()) playerWindow.restore();
+    playerWindow.show();
+    return playerWindow.focus();
+  }
   const window = new BrowserWindow({
     width: 1360,
     height: 900,
@@ -88,6 +92,11 @@ app.setName('Groovebox');
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
+  // On macOS, closing the window keeps the Dock application and private server alive.
+  // Explicit Quit still exits and releases the private server normally.
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit();
+  });
   app.whenReady().then(async () => {
     await startServer();
     await openPlayer();

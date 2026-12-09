@@ -24,7 +24,8 @@ const [appDirectory] = await packager({
   electronVersion: devDependencies.electron,
   platform: 'darwin',
   arch,
-  out: output,
+  // Keep intermediate app bundles out of Finder/Spotlight application discovery.
+  out: join(output, '.build.noindex'),
   overwrite: true,
   // The SMB provider launches its Python worker directly from the server folder.
   asar: false,

@@ -76,6 +76,28 @@ body.panel-closed .workspace::before{right:0}
 .btn.primary{background:var(--accent);color:var(--accent-text);border-color:var(--accent)}
 .btn.primary:hover{filter:brightness(1.1)}
 .hero .btn:not(.primary){background:#261616aa;border-color:#ffffff35;color:white}
+.audius-controls{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px;color:var(--sub);font-size:13px}
+.audius-controls label{display:flex;align-items:center;gap:8px}
+.audius-controls select{max-width:100%;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px 9px}
+.audius-tracks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:8px;padding:0;list-style:none}
+.audius-tracks li{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;padding:6px 12px;border:1px solid var(--line);border-radius:9px;background:var(--panel)}
+.audius-tracks .track-main{min-width:0;min-height:42px}
+.audius-tracks .track-main>svg{width:16px;height:16px;flex:none;color:var(--accent)}
+.audius-tracks .simple-link{font-size:12px}
+.chinese-music-form{display:flex;gap:8px;align-items:stretch;margin:0 0 12px;max-width:560px}
+.chinese-music-form input{min-width:0;flex:1;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 12px;font:inherit}
+.chinese-music-form button{flex:none}
+.chinese-music-tracks li{grid-template-columns:minmax(0,1fr)}
+.chinese-music-video{width:100%;aspect-ratio:16/9;min-height:200px;border:0;border-radius:8px;background:#000}
+.chinese-music-source{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}
+dialog:has(.chinese-music-video){width:min(780px,calc(100% - 30px))}
+.radio-controls{justify-content:flex-start}
+.radio-controls label{min-width:0}
+.radio-controls select{min-width:0;max-width:min(58vw,240px)}
+.radio-stations li{grid-template-columns:minmax(0,1fr)}
+#radio-discovery{scroll-margin-top:16px}
+#audius-discovery .section-head button,#radio-discovery .section-head button{color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+#audius-discovery .section-head button[aria-pressed="true"],#radio-discovery .section-head button[aria-pressed="true"]{border-color:var(--accent)}
 .hero .btn.primary svg,.card-play svg,.play-main svg{fill:currentColor}
 .section{margin-top:28px}
 .search-genre-results{margin-bottom:13px}
@@ -309,3 +331,10 @@ dialog::backdrop{background:#000a;backdrop-filter:blur(2px)}
   [data-compact-player] .timeline{bottom:3px}
 }
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important}}
+.download-task-panel{position:fixed;z-index:35;right:16px;bottom:calc(var(--player-h) + 16px);width:min(380px,calc(100vw - 32px));padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--panel2);box-shadow:0 8px 28px #0004;max-height:50vh;overflow:auto;overflow-wrap:anywhere}
+.download-task-panel[hidden]{display:none}
+.download-task-panel h2{font-size:16px;margin:0 0 8px}
+.download-task-panel p{font-size:13px;margin:8px 0}
+.download-task-panel progress{width:100%;accent-color:var(--accent)}
+.download-task-panel .actions{flex-wrap:wrap;gap:8px}
+.download-task-panel .btn{font-size:12px;min-height:36px}

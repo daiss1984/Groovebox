@@ -7,7 +7,7 @@ test('classifies credited artists with literal separators and keeps whole-name e
   const title = 'Joint recording';
   await page.addInitScript(() => {
     if (localStorage.getItem('groovebox.state.v1')) return;
-    localStorage.setItem('groovebox.state.v1', JSON.stringify({ settings: { demos: false }, tracks: [{
+    localStorage.setItem('groovebox.state.v1', JSON.stringify({ settings: { demos: false, artistImageEngine: false }, tracks: [{
       id: 'baidu:artist-rules', provider: 'baidu', title: 'Cloud session', artist: 'North / East',
       album: 'Remote album', albumIsFallback: false, src: '/api/baidu/stream?id=311',
     }] }));

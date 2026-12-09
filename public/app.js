@@ -1,4 +1,5 @@
 import { createPlayer } from './player.js';
+import { shortcutActions, defaultShortcuts, normalizeShortcuts, shortcutFromEvent, shortcutLabel } from './keyboard-shortcuts.js';
 import { applyCastSleepDeadline } from './cast-sleep.js';
 import { coverColor, playButtonColors } from './play-button-color.js';
 import { createTrackPreloader } from './track-preload.js';
@@ -7,6 +8,8 @@ import { describePlaybackEncoding } from './audio-encoding.js';
 import { createPlaybackCheckins } from './playback-checkins.js';
 import { createListenBrainzPlayback } from './listenbrainz-playback.js';
 import { createUuid } from './uuid.js';
+import { audiusAudio, audiusGenres, audiusTrackPage, audiusTrackRecord, mandopopChart } from './audius.js';
+import { radioAudio, radioCountryCode, radioLanguage, radioStation } from './radio.js';
 import { demoTracks } from './demo.js';
 import { indexedCloudFolders, indexedCloudRoots, scanCloudFolders } from './cloud-scan.js';
 import { CloudCatalogError, readCloudCatalogs, commitCloudCatalog, replaceCloudCatalogs, subscribeCloudCatalogs,
@@ -25,7 +28,7 @@ import { safeDownloadName } from './playlist-download.js';
 import { hydrateOffline, hasOffline, loadOfflineUrl, readOfflineBlob, cacheAudio, fetchAudioBlob, removeOffline,
   authenticatedFolderCover, offlineFolderCover, saveOfflineTrack, playlistAudioLimit, UncacheableAudioError,
   readOfflineCachePolicy, configureOfflineCache, clearAutomaticAudioCache, resumeAutomaticAudioCache,
-  pinOfflineTrack, offlineTrackMode, subscribeOfflineCache } from './offline.js';
+  pinOfflineTrack, offlineTrackMode, subscribeOfflineCache, offlineTrackDeletionToken } from './offline.js';
 import { readImageCachePolicy, configureImageCache, clearImageCache, resumeImageCache } from './image-cache-client.js';
 import { readPlaylistCachePass, recordPlaylistCacheAttempt, resetPlaylistCacheAttempts,
   playlistCachePassMarkerPrefix } from './playlist-cache-pass.js';
@@ -251,6 +254,7 @@ const state = {
   directRecent: normalizeDirectRecent(loaded.directRecent),
   settings: {
     ...defaults, ...loaded.settings,
+    shortcuts: normalizeShortcuts(loaded.settings?.shortcuts),
     replayGainMode: loaded.settings?.replayGainMode === 'album' ? 'album' : 'track',
     hiddenLibrarySources: normalizeHiddenLibrarySources(loaded.settings?.hiddenLibrarySources),
     directCloudSources: normalizeDirectCloudSources(loaded.settings?.directCloudSources),
@@ -318,6 +322,9 @@ let automaticCachePass;
 const automaticCachePassKey = 'groovebox.playlist-cache-pass.v1';
 let playlistDownload;
 let preparedPlaylistDownload;
+let playlistDownloadNotice;
+let downloadTaskHidden = false;
+let downloadTaskPinnedOpen = false;
 const compatibleMedia = new Map();
 const converting = new Map();
 const tagReads = new Map();
@@ -325,6 +332,8 @@ const viewedTags = new Set();
 let bulkTagJob;
 let rows = [];
 let renderedTrackRoute;
+let renderedCatalogHeading;
+let renderedSongList;
 let playRows = [];
 let playPlaylistContexts;
 const playlistResumeBookmarks = new Map((Array.isArray(loaded.playlistResumeBookmarks) ? loaded.playlistResumeBookmarks : [])
@@ -353,6 +362,15 @@ let toastTimer;
 let pendingSave;
 let muteVolume = .8;
 let route = 'home';
+let audiusGenre = '';
+let audiusEnabled = true;
+const audiusRecommendations = new Map();
+let chineseMusicInput = '';
+let chineseMusicSearch;
+let radioEnabled = true;
+let radioFilters;
+let radioQuery = { country: '', language: '' };
+let radioResults;
 let searchReturn = 'home';
 let query = '';
 let trackToLocate;
@@ -467,6 +485,9 @@ function allTracks() {
 function library() {
   return allTracks().filter(visibleInLibrary);
 }
+function availableDemoTracks() {
+  return state.settings.demos ? demoTracks.filter(visibleInLibrary) : [];
+}
 function find(id) {
   return allTracks().find(track => track.id === id) || rows.find(track => track.id === id) ||
     player.getState().queue.find(track => track.id === id);
@@ -548,14 +569,15 @@ let playlistStorageStale = false;
 let persistedPlaylistState = playlistStorageFingerprint(loaded);
 function serializableAppState(value, { records = cloudCatalogs, dates, catalogEdits } = {}) {
   const current = player.getState();
-  const queue = current.queue.map(track => track.id);
+  const queue = current.queue.filter(track => !track.live).map(track => track.id);
+  const queueIndex = current.queue.slice(0, current.index + 1).filter(track => !track.live).length - 1;
   return { ...value, ...inlineCloudState(value.tracks, value.scanSnapshots, records),
     ...(catalogEdits?.length && { cloudCatalogEdits: catalogEdits }),
     removedLibraryTracks: [...value.removedLibraryTracks], settings: serializedSettings(value.settings),
     playlistSync, onlineCovers: [...onlineCovers], artistPortraits: [...artistPortraits],
     onlineLyrics: savedOnlineLyrics(), onlineLyricsEpoch: lyricCacheEpoch,
     serverLyricChoices: [...serverLyricChoices],
-    queue, index: current.index, position: current.currentTime, trackProgress: [...trackProgress],
+    queue, index: queueIndex, position: current.track?.live ? 0 : current.currentTime, trackProgress: [...trackProgress],
     playlistResumeBookmarks: [...playlistResumeBookmarks], localPlaylistSlots: savedLocalPlaylistSlots(value.playlists),
     playlistQueue: savedPlaylistQueue(queue), ...serializePlaylistDates(dates, value.playlists),
     folderBookmarks: [...folderBookmarks], folderQueue: folderPlayback && queue.length ? {
@@ -609,18 +631,18 @@ function announce(message) {
 const trackCount = count => t('{count} 首歌曲', count === 1 ? '{count} track' : '{count} tracks', { count });
 function fav(id) { return state.favorites.includes(id); }
 function favorite(track) {
-  if (!track) return;
+  if (!track || track.live) return;
   remember(track);
   state.favorites = fav(track.id) ? state.favorites.filter(id => id !== track.id) : [...state.favorites, track.id];
   save();
   refreshCurrent();
 }
 function remember(track) {
-  if (track.provider === 'local' || track.provider === 'demo') return;
+  if (track.live || track.provider === 'local' || track.provider === 'demo') return;
   const index = state.tracks.findIndex(item => item.id === track.id);
   const saved = savedTrack(track);
   if (index < 0) {
-    if (isDirectCloudSource(librarySourceId(track))) saved.directOnly = true;
+    if (track.provider === 'audius' || isDirectCloudSource(librarySourceId(track))) saved.directOnly = true;
     state.tracks.push(saved);
   } else {
     if (state.tracks[index].directOnly === true) saved.directOnly = true;
@@ -979,6 +1001,210 @@ function directAlbumRecommendations() {
     '<h2 id="direct-recommendations-heading">' + t('服务器推荐专辑', 'Recommended Server Albums') + '</h2></div>' +
     cards(recommendations, 'direct-source-album') + '</section>' : '';
 }
+function loadAudiusRecommendations(genre = audiusGenre) {
+  if (!audiusEnabled || audiusRecommendations.has(genre)) return;
+  audiusRecommendations.set(genre, { loading: true });
+  void api('/api/audius/trending?' + new URLSearchParams({ genre })).then(result => {
+    audiusEnabled = result.enabled !== false;
+    audiusRecommendations.set(genre, { tracks: Array.isArray(result.tracks) ?
+      result.tracks.map(audiusTrackRecord).filter(Boolean) : [] });
+  }).catch(() => {
+    audiusRecommendations.set(genre, { failed: true });
+  }).finally(() => {
+    if (route === 'home' && genre === audiusGenre) updateAudiusRecommendations();
+  });
+}
+function updateAudiusRecommendations() {
+  const section = $('#audius-discovery', content);
+  if (!section) return;
+  const focused = section.contains(document.activeElement) && document.activeElement.id;
+  section.outerHTML = audiusDiscovery();
+  if (focused) document.getElementById(focused)?.focus({ preventScroll: true });
+}
+function selectAudiusGenre(genre) {
+  if (genre === audiusGenre || (genre && genre !== mandopopChart && !audiusGenres.includes(genre))) return;
+  audiusGenre = genre;
+  updateAudiusRecommendations();
+}
+function audiusDiscovery() {
+  if (!audiusEnabled) return '';
+  loadAudiusRecommendations();
+  const entry = audiusRecommendations.get(audiusGenre);
+  const genreNames = {
+    Electronic: t('电子', 'Electronic'), 'Hip-Hop/Rap': t('嘻哈 / 说唱', 'Hip-Hop/Rap'), Pop: t('流行', 'Pop'),
+    Rock: t('摇滚', 'Rock'), Jazz: t('爵士', 'Jazz'), Classical: t('古典', 'Classical'), Ambient: t('氛围音乐', 'Ambient'),
+  };
+  const mandopop = audiusGenre === mandopopChart;
+  const chineseSongs = t('华语歌曲', 'Mandarin Songs');
+  const controls = '<div class="audius-controls"><span>' +
+    (mandopop ? t('Audius 华语流行推荐', 'Mandopop picks on Audius') : t('Audius 本周热门', 'Trending this week on Audius')) + '</span>' +
+    '<label>' + t('音乐风格', 'Music genre') + '<select id="audius-genre"><option value="">' + t('全部', 'All') + '</option>' +
+    '<option value="mandopop"' + (mandopop ? ' selected' : '') + '>' + chineseSongs + '</option>' +
+    audiusGenres.map(genre => '<option value="' + esc(genre) + '"' + (genre === audiusGenre ? ' selected' : '') + '>' +
+      esc(genreNames[genre]) + '</option>').join('') + '</select></label></div>';
+  let body = '';
+  if (entry.loading) body = '<p class="hint" role="status">' + t('正在加载 Audius 推荐…', 'Loading Audius recommendations…') + '</p>';
+  else if (entry.failed) body = '<p class="hint" role="status">' + t('暂时无法加载 Audius 推荐。', 'Audius recommendations are unavailable.') +
+    '</p>' + btn(t('重试', 'Retry'), 'refresh-cw', 'retry-audius');
+  else if (!entry.tracks.length) body = '<p class="hint">' + t('这个风格暂无可播放的推荐。', 'No playable recommendations for this genre.') + '</p>';
+  else body = '<ul class="audius-tracks">' + entry.tracks.map(track => '<li><button type="button" class="track-main" data-action="play-audius" ' +
+    key(track.id) + '>' + icon('play') + '<span class="track-details"><span class="track-name">' + esc(track.title) +
+    '</span><span class="track-artist">' + esc(track.artist) + '</span></span></button>' +
+    '<a class="simple-link" href="' + esc(audiusTrackPage(track)) + '" target="_blank" rel="noopener noreferrer" aria-label="' +
+    esc(t('在 Audius 打开 {title}', 'Open {title} on Audius', { title: track.title })) + '">Audius</a></li>').join('') + '</ul>';
+  return '<section id="audius-discovery" class="section" aria-labelledby="audius-heading"><div class="section-head"><h2 id="audius-heading">' +
+    t('在线发现', 'Online Discovery') + '</h2><button id="mandopop-shortcut" data-action="show-mandopop" aria-pressed="' +
+    mandopop + '">' + chineseSongs + '</button></div>' + controls + body + '</section>';
+}
+
+function loadChineseMusic(query = '') {
+  const search = { query, loading: true };
+  chineseMusicSearch = search;
+  updateChineseMusicResults();
+  void api('/api/discover/chinese-music?' + new URLSearchParams({ q: query })).then(({ songs, catalogSize, youtubeSearch }) => {
+    search.songs = songs;
+    search.catalogSize = catalogSize;
+    search.youtubeSearch = youtubeSearch;
+  }).catch(() => { search.failed = true; }).finally(() => {
+    search.loading = false;
+    if (chineseMusicSearch === search) updateChineseMusicResults();
+  });
+}
+
+function updateChineseMusicResults() {
+  const results = $('#chinese-music-results', content);
+  if (results) results.innerHTML = chineseMusicResults();
+}
+
+function chineseMusicResults() {
+  const { query, loading, failed, songs, catalogSize, youtubeSearch } = chineseMusicSearch;
+  if (loading) return '<p class="hint" role="status">' + t('正在搜索华语歌曲…', 'Searching Chinese-language songs…') + '</p>';
+  if (failed) return '<p class="hint" role="status">' + t('暂时无法加载华语歌单。', 'The Chinese music catalog is unavailable.') +
+    '</p>' + btn(t('重试', 'Retry'), 'refresh-cw', 'retry-chinese-music');
+  const scope = youtubeSearch === 'active' ? t('已搜索 YouTube 官方发布', 'Searched official releases on YouTube') :
+    youtubeSearch === 'unavailable' ? t('YouTube 实时搜索暂不可用，当前显示已收录曲目。',
+      'Live YouTube search is unavailable. Showing indexed songs.') :
+      Number.isInteger(catalogSize) ? t('当前曲库收录 {count} 首', '{count} songs in the current catalog', { count: catalogSize }) : '';
+  const scopeMarkup = scope ? '<p class="hint">' + esc(scope) + '</p>' : '';
+  if (!songs.length) return '<p class="hint" role="status">' +
+    esc(t('在当前曲库中找不到「{query}」。试试歌名或歌手名。', 'No matches for “{query}” in this catalog. Try a song title or artist.', { query })) + '</p>' + scopeMarkup;
+  const status = query ? '<p class="hint" role="status">' +
+    esc(t('「{query}」的搜索结果', 'Search results for “{query}”', { query })) + '</p>' : '';
+  return status + scopeMarkup + '<ul class="audius-tracks chinese-music-tracks">' + songs.map(song =>
+    '<li><button type="button" class="track-main" data-action="play-chinese-music" ' + key(song.id) + '>' +
+    icon('play') + '<span class="track-details"><span class="track-name">' + esc(song.title) + '</span><span class="track-artist">' +
+    esc(song.artist || song.channel) + '</span></span></button></li>').join('') + '</ul>';
+}
+
+function chineseMusicDiscovery() {
+  if (!chineseMusicSearch) loadChineseMusic();
+  const label = t('歌名或歌手', 'Song title or artist');
+  return '<section id="chinese-music-discovery" class="section" aria-labelledby="chinese-music-heading">' +
+    '<div class="section-head"><h2 id="chinese-music-heading">' + t('华语搜歌', 'Search Chinese Music') +
+    '</h2><span class="hint">YouTube</span></div>' +
+    '<form class="chinese-music-form" data-form="chinese-music"><input type="search" name="q" maxlength="80" aria-label="' + esc(label) +
+    '" placeholder="' + esc(label) + '" value="' + esc(chineseMusicInput) + '">' +
+    '<button type="submit" class="btn">' + icon('search') + t('搜歌', 'Find songs') + '</button></form>' +
+    '<div id="chinese-music-results">' + chineseMusicResults() + '</div></section>';
+}
+
+function playChineseMusic(id) {
+  if (!/^[\w-]{11}$/.test(id)) return;
+  const song = chineseMusicSearch?.songs?.find(song => song.id === id);
+  if (!song) return;
+  player.pause();
+  const src = 'https://www.youtube-nocookie.com/embed/' + id + '?' + new URLSearchParams({ autoplay: '1', playsinline: '1', hl: getLanguage() });
+  openDialog(song.title, '<iframe class="chinese-music-video" title="' + esc(song.title + ' · YouTube') + '" src="' + esc(src) +
+    '" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen" allowfullscreen></iframe>' +
+    '<div class="chinese-music-source"><span class="hint">' + esc(song.channel) + '</span>' +
+    '<a class="simple-link" href="https://www.youtube.com/watch?v=' + id + '" target="_blank" rel="noopener noreferrer">' +
+    t('在 YouTube 打开', 'Open on YouTube') + '</a></div>');
+}
+
+function loadRadioDiscovery() {
+  if (!radioFilters) {
+    radioFilters = { loading: true };
+    void api('/api/radio/filters').then(result => {
+      radioEnabled = result.enabled !== false;
+      radioFilters = result;
+    }).catch(() => { radioFilters = { failed: true }; }).finally(updateRadioDiscovery);
+  }
+  if (!radioResults) {
+    const query = radioQuery;
+    radioResults = { loading: true };
+    void api('/api/radio/stations?' + new URLSearchParams(query)).then(result => {
+      if (query !== radioQuery) return;
+      radioEnabled = result.enabled !== false;
+      radioResults = { tracks: (result.stations ?? []).map(radioStation).filter(Boolean) };
+    }).catch(() => {
+      if (query === radioQuery) radioResults = { failed: true };
+    }).finally(() => {
+      if (query === radioQuery) updateRadioDiscovery();
+    });
+  }
+}
+
+function updateRadioDiscovery() {
+  const section = $('#radio-discovery', content);
+  if (!section) return;
+  if (!radioEnabled) $('[data-action="open-radio-discovery"]', content)?.remove();
+  const focused = section.contains(document.activeElement) && document.activeElement.id;
+  section.outerHTML = radioDiscovery();
+  if (focused) document.getElementById(focused)?.focus({ preventScroll: true });
+}
+
+function selectRadioFilters(query) {
+  if (query.country === radioQuery.country && query.language === radioQuery.language) return;
+  radioQuery = query;
+  radioResults = undefined;
+  updateRadioDiscovery();
+}
+
+function radioDiscovery() {
+  if (!radioEnabled) return '';
+  loadRadioDiscovery();
+  const regionNames = new Intl.DisplayNames(getLanguage(), { type: 'region' });
+  const languageNames = new Intl.DisplayNames(getLanguage(), { type: 'language', fallback: 'none' });
+  const countryLabel = code => regionNames.of(code);
+  const languageLabel = (name, code) => {
+    if (name === 'chinese') return t('中文', 'Chinese');
+    if (name === 'mandarin') return t('普通话', 'Mandarin');
+    if (name === 'cantonese') return t('粤语', 'Cantonese');
+    return (code && languageNames.of(code)) || name;
+  };
+  const countries = (radioFilters.countries ?? []).map(code => [code, countryLabel(code)]);
+  const languages = (radioFilters.languages ?? []).map(({ name, code }) => [name, languageLabel(name, code)]);
+  const stationLanguageNames = new Map(languages);
+  const options = (entries, current) => {
+    if (current && !entries.some(([value]) => value === current)) entries.push([current, languageLabel(current)]);
+    return '<option value="">' + t('全部', 'All') + '</option>' + entries.sort((a, b) => a[1].localeCompare(b[1], getLanguage()))
+      .map(([value, name]) => '<option value="' + esc(value) + '"' + (value === current ? ' selected' : '') + '>' +
+        esc(name) + '</option>').join('');
+  };
+  const controls = '<div class="audius-controls radio-controls"><label>' + t('国家 / 地区', 'Country / Region') +
+    '<select id="radio-country">' + options(countries, radioQuery.country) + '</select></label><label>' +
+    t('电台语言', 'Station Language') + '<select id="radio-language">' + options(languages, radioQuery.language) + '</select></label></div>';
+  let body;
+  if (radioResults.loading) body = '<p class="hint" role="status">' + t('正在加载网络电台…', 'Loading internet radio…') + '</p>';
+  else if (radioResults.failed) body = '<p class="hint" role="status">' + t('暂时无法加载网络电台。', 'Internet radio is unavailable.') + '</p>';
+  else if (!radioResults.tracks.length) body = '<p class="hint" role="status">' +
+    t('当前筛选条件下没有可播放的电台。', 'No playable stations match these filters.') + '</p>';
+  else body = '<ul class="audius-tracks radio-stations">' + radioResults.tracks.map(track => {
+    const detail = [track.country && countryLabel(track.country), ...track.languages.map(name =>
+      stationLanguageNames.get(name) || languageLabel(name))].filter(Boolean).join(' · ');
+    return '<li><button type="button" class="track-main" data-action="play-radio" ' + key(track.id) + '>' + icon('play') +
+      '<span class="track-details"><span class="track-name">' + esc(track.title) + '</span><span class="track-artist">' +
+      esc(detail || 'Radio Browser') + '</span></span></button></li>';
+  }).join('') + '</ul>';
+  if (radioFilters.failed && !radioResults.failed) body += '<p class="hint" role="status">' +
+    t('暂时无法加载电台筛选选项。', 'Radio filters are unavailable.') + '</p>';
+  if (radioFilters.failed || radioResults.failed) body += btn(t('重试', 'Retry'), 'refresh-cw', 'retry-radio');
+  return '<section id="radio-discovery" class="section" aria-labelledby="radio-heading"><div class="section-head"><h2 id="radio-heading">' +
+    t('网络电台', 'Internet Radio') + '</h2><button id="chinese-radio-shortcut" data-action="chinese-radio" aria-pressed="' +
+    (radioQuery.language === 'chinese' && !radioQuery.country) + '">' + t('中文电台', 'Chinese Radio') +
+    '</button></div>' + controls + body + '</section>';
+}
+
 function home() {
   const tracks = library();
   const emptyPersonalLibrary = !locals.length && !state.tracks.some(track => track.provider !== 'demo');
@@ -997,8 +1223,9 @@ function home() {
     (tracks.length ? btn(t('立即播放', 'Play Now'), 'play', 'play-library', '', true) :
       btn(t('连接网盘', 'Connect Cloud Drive'), 'cloud', 'open-sources', '', true)) +
     btn(t('导入音乐', 'Import Music'), 'folder-up', 'import-files') +
+    (radioEnabled ? btn(t('网络电台', 'Internet Radio'), 'radio', 'open-radio-discovery') : '') +
     (emptyPersonalLibrary ? btn(t('恢复备份', 'Restore backup'), 'upload', 'restore') : '') + '</div></section>' +
-    (featured.length ? '<section class="section" aria-labelledby="featured-heading"><div class="section-head"><h2 id="featured-heading">' +
+    chineseMusicDiscovery() + audiusDiscovery() + radioDiscovery() + (featured.length ? '<section class="section" aria-labelledby="featured-heading"><div class="section-head"><h2 id="featured-heading">' +
       (onlyAlbums ? t('精选专辑', 'Featured Albums') : t('推荐音乐', 'Recommended Music')) +
       '</h2><button data-nav="' + (onlyAlbums ? 'albums' : 'songs') + '">' + t('查看全部', 'View All') + '</button></div>' +
       cards(featuredGroups, 'featured') + '</section>' : '') +
@@ -2056,7 +2283,7 @@ function listSortControl(listRoute) {
   const section = listRoute.split('/', 1)[0];
   if (!Object.hasOwn(sortSections, section)) return '';
   const selected = listSort(listRoute);
-  return '<select id="sort" aria-label="' + t('排序', 'Sort') + '">' + sortSections[section].map(value =>
+  return '<select id="sort" aria-label="' + t('排序', 'Sort') + '"' + (ready ? '' : ' disabled') + '>' + sortSections[section].map(value =>
     '<option value="' + value + '"' + (value === selected ? ' selected' : '') + '>' + t(...sortLabels[value]) + '</option>').join('') + '</select>';
 }
 function textOrder(first, second) {
@@ -2119,11 +2346,7 @@ function loadMissingAlbumTags() {
       if (track.releaseYear === undefined) track.releaseYear = updated.releaseYear;
       if (track.albumArtist === undefined) track.albumArtist = updated.albumArtist;
     }
-    if (usesLocalAlbumTags()) {
-      const restoreFocus = document.activeElement?.id === 'sort';
-      render();
-      if (restoreFocus) $('#sort')?.focus({ preventScroll: true });
-    }
+    if (usesLocalAlbumTags()) render();
   }).catch(() => { /* Another year or album view can retry unavailable local tags. */ })
     .finally(() => { localAlbumTagsJob = undefined; });
 }
@@ -2157,6 +2380,10 @@ function render() {
   customCoverObserver?.disconnect();
   customCoverObserver = undefined;
   const focused = document.activeElement;
+  const focusedSort = renderedTrackRoute === route && focused?.id === 'sort' && content.contains(focused);
+  const focusedToolbarControl = !dialog.open && renderedTrackRoute === route &&
+    focused?.matches('#content .page-head button[data-action], #content .selection-tools button[data-action]')
+    ? { action: focused.dataset.action, id: focused.dataset.id } : undefined;
   const focusedRow = !dialog.open && renderedTrackRoute === route && content.contains(focused)
     ? focused.closest('tr[data-track]') : undefined;
   const focusedTrackControl = focusedRow && focused.matches('[data-action], [data-select-track]') ? {
@@ -2223,11 +2450,19 @@ function render() {
     let actions = listSortControl(route);
     if (by === 'album' && groups.length) actions =
       btn(t('随机播放一张专辑', 'Play a Random Album'), 'shuffle', 'play-random-album') + actions + albumGridControl('catalog');
-    content.innerHTML = head(heading[by],
+    const catalogHeading = head(heading[by],
       t('{count} 项', groups.length === 1 ? '{count} item' : '{count} items', { count: groups.length }),
-      actions) +
-      (groups.length ? cards(groups, 'group', by === 'album' ? state.settings.albumGridColumns.catalog : 'auto') :
-        empty('disc-3', t('导入音乐后即可浏览', 'Import music to browse your library')));
+      actions);
+    const catalogBody = groups.length ? cards(groups, 'group', by === 'album' ? state.settings.albumGridColumns.catalog : 'auto') :
+      empty('disc-3', t('导入音乐后即可浏览', 'Import music to browse your library'));
+    // Artwork and source status can refresh the cards while someone is using a header control.
+    if (renderedTrackRoute === route && renderedCatalogHeading === catalogHeading &&
+        content.children.length === 2 && content.firstElementChild.matches('.page-head')) {
+      content.lastElementChild.outerHTML = catalogBody;
+    } else {
+      content.innerHTML = catalogHeading + catalogBody;
+    }
+    renderedCatalogHeading = catalogHeading;
     if (by === 'album' || by === 'artist') observeCustomArtworkGrid(by, entries);
   } else {
     const playlist = route.startsWith('playlist/') ? state.playlists.find(item => item.id === route.slice(9)) : undefined;
@@ -2298,13 +2533,23 @@ function render() {
     const countLabel = tracks.length || !artistAlbums ? trackCount(tracks.length) : '';
     const savedTrackIds = playlist?.tracks ?? (route === 'favorites' ? state.favorites : undefined);
     const missingLocalAudio = savedTrackIds ? missingLocalAudioNotice(savedTrackIds, tracks) : '';
-    content.innerHTML = head(title, [countLabel, !creditLinks && albumCredit].filter(Boolean).join(' · '), actions, creditLinks) +
-      bulkTagStatusMarkup() + artistArtwork + albumArtwork + (route === 'offline' ? downloadedControls() : '') +
+    const listHeading = head(title, [countLabel, !creditLinks && albumCredit].filter(Boolean).join(' · '), actions, creditLinks);
+    const beforeTracks = bulkTagStatusMarkup() + artistArtwork + albumArtwork + (route === 'offline' ? downloadedControls() : '') +
       (route === 'songs' && scanJob?.library ? scanStatusMarkup() : '') +
-      (playlist ? playlistDownloadStatus(playlist) + playlistSearch() : '') + missingLocalAudio + folderMarkup + genreMarkup +
-      (arranged.length || !(folderMarkup || genreMarkup || artistAlbums || missingLocalAudio) ?
-        (playlist ? playlistTrackRows : trackRows)(arranged, { emptyMessage, reordering, discGroups,
-          playlistContexts: playlist && localPlaylistContexts(playlist, arranged) }) : '') + artistAlbums;
+      (playlist ? playlistDownloadStatus(playlist) + playlistSearch() : '') + missingLocalAudio + folderMarkup + genreMarkup;
+    const trackMarkup = arranged.length || !(folderMarkup || genreMarkup || artistAlbums || missingLocalAudio) ?
+      (playlist ? playlistTrackRows : trackRows)(arranged, { emptyMessage, reordering, discGroups,
+        playlistContexts: playlist && localPlaylistContexts(playlist, arranged) }) : '';
+    const songList = route === 'songs' && arranged.length && !selectionMode && !beforeTracks ?
+      { heading: listHeading, tracks: trackMarkup } : undefined;
+    // A source status update can change the toolbar without changing any song rows.
+    if (songList && renderedTrackRoute === route && renderedSongList?.tracks === songList.tracks &&
+        content.children.length === 2 && content.lastElementChild.matches('.table-wrap')) {
+      if (renderedSongList.heading !== songList.heading) content.firstElementChild.outerHTML = listHeading;
+    } else {
+      content.innerHTML = listHeading + beforeTracks + trackMarkup + artistAlbums;
+    }
+    renderedSongList = songList;
   }
   if (incompleteCatalogRestore || stateScopeReadError || cloudCatalogScopeStale) {
     const message = incompleteCatalogRestore
@@ -2319,6 +2564,14 @@ function render() {
   }
   syncRows(player.getState());
   updateSelectionControls();
+  if (focusedSort && !dialog.open && document.activeElement === document.body) {
+    $('#sort:enabled', content)?.focus({ preventScroll: true });
+  }
+  if (focusedToolbarControl && !dialog.open && document.activeElement === document.body) {
+    $$('.page-head button[data-action]:enabled, .selection-tools button[data-action]:enabled', content)
+      .find(button => button.dataset.action === focusedToolbarControl.action && button.dataset.id === focusedToolbarControl.id)
+      ?.focus({ preventScroll: true });
+  }
   if (focusedSearch) {
     const next = document.getElementById(focusedSearch.id);
     next?.focus({ preventScroll: true });
@@ -2345,6 +2598,7 @@ function render() {
     control?.focus({ preventScroll: true });
   }
   renderedTrackRoute = route;
+  updateDownloadTaskPanel();
 }
 function go(value) {
   if (value === 'home') location.hash = 'home';
@@ -3620,13 +3874,13 @@ function trackMenu(track) {
       'list-music', 'pick-' + track.provider + '-playlist', track.id) : '') +
     menuItem(fav(track.id) ? t('取消收藏', 'Remove from Favorites') : t('收藏歌曲', 'Add to Favorites'), 'heart', 'favorite-menu', track.id) +
     libraryAction +
-    (track.provider !== 'demo' ? originalAudioMenuItem(track) ||
+    (track.provider !== 'demo' && track.provider !== 'audius' ? originalAudioMenuItem(track) ||
       menuItem(t('兼容播放', 'Play Compatible Version'), 'audio-lines', 'compatible-play', track.id) : '') +
     (artworkCanBeLookedUp(track) ? menuItem(t('查找在线封面', 'Find Cover Online'), 'image', 'match-online-cover', track.id) : '') +
     (validCloudTrack(track) ? menuItem(t('读取音频标签', 'Read Audio Tags'), 'tag', 'read-tags', track.id) : '') +
     (canSaveOriginalAudio(track) ? menuItem(t('保存原始音频到本机', 'Save Original Audio to Device'), 'download', 'save-original-audio', track.id) : '') +
     (route.startsWith('playlist/') ? menuItem(t('从歌单移除', 'Remove from Playlist'), 'list-minus', 'remove-from-playlist', track.id) : '') +
-    (track.provider !== 'demo' && track.provider !== 'local' ? (hasOffline(track.id) ?
+    (track.provider !== 'demo' && track.provider !== 'local' && track.provider !== 'audius' ? (hasOffline(track.id) ?
       (offlineTrackMode(track.id) === 'automatic' ? menuItem(t('固定离线副本', 'Keep Offline Copy'), 'pin', 'pin-offline', track.id) : '') +
       menuItem(t('删除离线副本', 'Remove Offline Copy'), 'cloud-off', 'drop-offline', track.id) :
       menuItem(t('离线保存', 'Save for Offline Playback'), 'download', 'cache-offline', track.id)) : '') + '</div>');
@@ -3972,6 +4226,7 @@ function renderSettings() {
   const audioSettings = `
     <section class="setting-card">
       <h2>${t('音频', 'Audio')}</h2>
+      <div class="actions">${btn(t('自定义快捷键', 'Customize keyboard shortcuts'), 'keyboard', 'keyboard-shortcuts')}</div>
       <div class="actions">${btn(t('原声', 'Original sound'), null, 'original-sound', 'aria-pressed="' + originalSound() + '"', originalSound())}</div>
       <p>${t('原声使用 1× 播放速度、平直均衡和关闭 ReplayGain。开启音效时自动预留音量余量，降低削波风险。',
         'Original sound uses 1× speed, a flat equalizer and no ReplayGain. Audio effects leave headroom to reduce clipping.')}</p>
@@ -4254,6 +4509,25 @@ function rebuildEqualizerFilters(frequencies) {
   eqNodes.filters = filters;
   eqNodes.bandKey = key;
 }
+function applyPreamp(target, ceiling, opusDb) {
+  const parameter = eqNodes.gain.gain;
+  const current = parameter.value;
+  const sameSource = eqNodes.preampSource === audio.src && eqNodes.opusDb === opusDb;
+  if (sameSource && eqNodes.preampTarget === target && current <= ceiling) return;
+
+  const now = context.currentTime;
+  parameter.cancelScheduledValues(now);
+  // Apply a tighter ceiling before the next audio block. Otherwise smooth updates in the current signal path.
+  if (eqNodes.active && sameSource && !audio.paused && context.state === 'running' && current <= ceiling) {
+    parameter.setValueAtTime(current, now);
+    parameter.linearRampToValueAtTime(target, now + 0.03);
+  } else {
+    parameter.value = target;
+    parameter.setValueAtTime(target, now);
+  }
+  eqNodes.preampTarget = target;
+  eqNodes.preampSource = audio.src;
+}
 function applyEqualizer() {
   const originalButton = $('[data-action="original-sound"]');
   if (originalButton) {
@@ -4276,7 +4550,8 @@ function applyEqualizer() {
   const useR128 = state.settings.replayGain && Number.isFinite(r128Gain);
   const useAlbum = albumMode && Number.isFinite(track?.replayGainAlbum);
   const rawGain = useR128 ? r128Gain : useAlbum ? track.replayGainAlbum : track?.replayGain;
-  const rawPeak = useR128 ? undefined : useAlbum ? (track.replayGainAlbumPeak ?? track.replayGainPeak) : track?.replayGainPeak;
+  const rawPeak = useR128 || compatibleTrackIsCurrent(track) ? undefined :
+    useAlbum ? (track.replayGainAlbumPeak ?? track.replayGainPeak) : track?.replayGainPeak;
   const normalize = state.settings.replayGain && Number.isFinite(rawGain);
   const requested = normalize ? Math.max(-24, Math.min(12, rawGain)) : 0;
   const opusDb = opusSourceCheck?.source === originalOpusBlob(track) ? opusSourceCheck?.gain || 0 : 0;
@@ -4311,10 +4586,11 @@ function applyEqualizer() {
       eqNodes.filters.forEach((filter, index) => { filter.gain.value = gains[index]; });
       const responseBoost = maximumEqualizerBoost(eqNodes.filters, context.sampleRate, gains);
       const margin = hasEqualizer || requested > 0 || peak > 1 ? 1 : 0;
-      const gain = Math.min(requested, -20 * Math.log10(peak) - responseBoost - margin);
-      eqNodes.gain.gain.value = 10 ** (gain / 20);
+      const ceiling = 10 ** ((-20 * Math.log10(peak) - responseBoost - margin) / 20);
+      applyPreamp(Math.min(10 ** (requested / 20), ceiling), ceiling, opusDb);
     }
     connectAudioGraph(active, opusDb);
+    if (!active) eqNodes.preampSource = undefined;
     if (!audio.paused && context.state === 'suspended') void context.resume().catch(() => {});
   } catch { /* Web Audio may be unavailable */ }
 }
@@ -4626,7 +4902,7 @@ function fetchLyrics(track, duration, playing) {
   if (automaticLyricJob && (automaticLyricJob.id !== track?.id || state.settings.autoMatchLyrics !== true)) {
     automaticLyricJob.controller.abort();
   }
-  if (!track || (Array.isArray(track.lyrics) && track.lyrics.length)) return;
+  if (!track || track.live || (Array.isArray(track.lyrics) && track.lyrics.length)) return;
   const src = track.lyrics;
   if (typeof src === 'string' && src.startsWith('/api/') && !lyricCache.has(src) && !suppliedLyricsOf(track).length) {
     if (loadingLyrics.has(src)) return;
@@ -5078,6 +5354,8 @@ async function startDlna(device, name) {
   if (castingBusy || pendingCastCommands) return;
   const { track, currentTime } = player.getState();
   if (!track) return;
+  if (track.live) return sayCast(t('此电台可在网页播放器中收听。', 'Listen to this station in the web player.'));
+  if (track.provider === 'audius') return sayCast(t('Audius 曲目仅支持在线串流播放。', 'Audius tracks are available for online streaming.'));
   castingBusy = true;
   sayCast(t('正在准备投屏音频…', 'Preparing audio for casting…'));
   try {
@@ -5251,7 +5529,7 @@ function renderNow(snapshot) {
   if (retainedLyricDisplay && retainedLyricDisplay.track !== track) retainedLyricDisplay = undefined;
   const showEncoding = immersive || (panelOpen && (track?.provider === 'local' || sameEncodingSource(track, panelEncodingRequest)));
   loadPlaybackEncoding(showEncoding ? track : undefined);
-  const preview = track || (state.settings.demos ? demoTracks[0] : null);
+  const preview = track || availableDemoTracks()[0] || null;
   if (tab === 'lyrics' || immersive || panelOpen || state.settings.autoMatchLyrics === true) {
     fetchLyrics(track, snapshot.duration || track?.duration, snapshot.playing);
   }
@@ -5290,7 +5568,7 @@ function renderNow(snapshot) {
     '<button class="now-cover" data-action="immersive" aria-label="' + t('放大封面', 'Enlarge cover') + '">' +
     cover(preview, 'now-cover') + '</button><div class="now-title"><div class="lyrics-track-heading"><h3>' + esc(preview?.title || t('选择一首歌曲', 'Choose a track')) +
     '</h3><p>' + artist + '</p>' + encoding + '</div>' +
-    tool(t('收藏当前歌曲', 'Favorite current song'), 'heart', 'favorite-current', '', fav(preview?.id)) + '</div>' +
+    (preview?.live ? '' : tool(t('收藏当前歌曲', 'Favorite current song'), 'heart', 'favorite-current', '', fav(preview?.id))) + '</div>' +
     (lyricPreview ? '<button type="button" class="mini-lyrics" data-action="tab-lyrics" aria-label="' +
       esc(t('打开歌词', 'Open Lyrics')) + '"><span data-lyric-preview>' + esc(lyricPreview) + '</span>' + icon('chevron-right') + '</button>' : '') +
     '<div class="now-tabs"><button data-action="tab-queue" class="' + (tab === 'queue' ? 'active' : '') + '">' +
@@ -5517,7 +5795,7 @@ function progress(element, proportion) {
 }
 function syncPlayer(snapshot) {
   const { track, playing, currentTime, duration, volume, shuffle, repeat } = snapshot;
-  const shownDuration = duration || track?.duration || 0;
+  const shownDuration = track?.live ? 0 : duration || track?.duration || 0;
   $('#player-title').textContent = track?.title || t('选择一首歌曲', 'Choose a track');
   $('#player-artist').textContent = track?.artist ? trackFieldLabel(track, 'artist') : 'Groovebox';
   $('.play-info').disabled = !track;
@@ -5538,6 +5816,7 @@ function syncPlayer(snapshot) {
     toggle.title = playbackLabel;
     toggle.setAttribute('aria-label', playbackLabel);
   }
+  $('#player-heart').disabled = Boolean(track?.live);
   $('#player-heart').classList.toggle('active', fav(track?.id));
   $('#player-heart').setAttribute('aria-pressed', String(fav(track?.id)));
   $('#shuffle').setAttribute('aria-pressed', String(shuffle));
@@ -5550,8 +5829,8 @@ function syncPlayer(snapshot) {
   const repeatLabel = repeat === 'one' ? t('单曲循环', 'Repeat one')
     : repeat === 'all' ? t('列表循环', 'Repeat queue') : t('关闭循环', 'Repeat off');
   if (loop.title !== repeatLabel) loop.title = repeatLabel;
-  $('#current-time').textContent = formatTime(currentTime);
-  $('#duration').textContent = formatTime(shownDuration);
+  $('#current-time').textContent = track?.live ? t('直播', 'Live Radio') : formatTime(currentTime);
+  $('#duration').textContent = track?.live ? '' : formatTime(shownDuration);
   $('#seek').disabled = !track || !shownDuration;
   const proportion = shownDuration > 0 ? currentTime / shownDuration : 0;
   $('#seek').value = proportion * 1000;
@@ -5610,7 +5889,9 @@ function syncPlayer(snapshot) {
         artwork: url ? [{ src: new URL(url, location.href).href }] : [],
       }) : null;
     }
-    if (duration > 0 && Number.isFinite(duration)) {
+    if (track?.live) {
+      try { navigator.mediaSession.setPositionState(); } catch { /* optional */ }
+    } else if (duration > 0 && Number.isFinite(duration)) {
       try { navigator.mediaSession.setPositionState({ duration, position: Math.min(duration, currentTime), playbackRate: audio.playbackRate }); } catch { /* optional */ }
     }
   }
@@ -5672,7 +5953,8 @@ function refreshSleepTimer() {
     return;
   }
   if (sleepTimer && remaining <= 0 && (!sleepTimer.finishing || sleepTimer.cast)) {
-    if (sleepTimer.finishTrack && player.getState().playing && !sleepTimer.cast) sleepTimer.finishing = true;
+    const { playing, track } = player.getState();
+    if (sleepTimer.finishTrack && playing && !track?.live && !sleepTimer.cast) sleepTimer.finishing = true;
     else {
       completeSleepTimer();
       player.pause();
@@ -5754,12 +6036,13 @@ function startSleepTimer(data) {
 }
 
 const player = createPlayer(audio, {
-  preloader: createTrackPreloader({ available: track => !hasOffline(track.id) && !compatibleMedia.has(track.id) && !streamBitrate(track) &&
+  preloader: createTrackPreloader({ available: track => !track.live && track.provider !== 'audius' && !hasOffline(track.id) && !compatibleMedia.has(track.id) && !streamBitrate(track) &&
     !localCast && (!audio.remote || audio.remote.state === 'disconnected') && !navigator.connection?.saveData }),
   onChange: syncPlayer,
   onPlaybackChange(snapshot, event, played) {
     if (event.reason === 'stop' && retainedLyricDisplay?.track === snapshot.track) retainedLyricDisplay = undefined;
     if (!localCast && sleepTimer?.finishing && event.reason === 'stop' && !audio.ended) cancelSleepTimer();
+    if (snapshot.track?.live) return;
     updateFolderBookmark(snapshot);
     updateTrackProgress(snapshot);
     recordPlaybackHistory(snapshot, event, played);
@@ -5767,6 +6050,12 @@ const player = createPlayer(audio, {
     listenBrainzPlayback.update(snapshot, event, played);
   },
   onPlay(track, playlistContext) {
+    if (track.live) {
+      applyEqualizer();
+      updateOpusOutputGain();
+      void api('/api/radio/listen?' + new URLSearchParams({ id: track.uuid }), { method: 'POST', keepalive: true }).catch(() => {});
+      return;
+    }
     if (state.settings.rememberPlaylistPosition && validPlaylistContext(playlistContext, track.id) &&
         (!playlistContext.playlist.startsWith('playlist/') ||
           state.playlists.some(list => 'playlist/' + list.id === playlistContext.playlist))) {
@@ -5798,6 +6087,10 @@ const player = createPlayer(audio, {
     }
   },
   onError(error, track, { wantsPlayback, retry }) {
+    if (track.live) {
+      announce(t('暂时无法播放电台「{title}」。', 'Could not play station “{title}”.', { title: track.title }));
+      return;
+    }
     const unsupported = error?.name === 'NotSupportedError' || [3, 4].includes(audio.error?.code);
     if (wantsPlayback && unsupported && /\.(ape|dsf|dff|wma|wv|tta|dts|ac3|mka|amr)$/i.test(track.path || track.title) &&
       (track.src?.startsWith('blob:') || validCloudTrack(track)) && !compatibleMedia.has(track.id)) {
@@ -5817,6 +6110,8 @@ function streamBitrate(track) {
   return supportsStreamBitrate(track.provider) ? preferredStreamBitrate(state.settings.streamBitrates, navigator.connection) : 0;
 }
 function resolveOriginalAudio(track, bitrate = 0) {
+  if (track.live) return radioAudio(track.src);
+  if (track.provider === 'audius') return audiusAudio(track);
   const src = track.src;
   const original = () => {
     if (typeof src !== 'string' || !(/^\/(?:assets|api)\//.test(src) || src.startsWith('blob:'))) {
@@ -6579,6 +6874,8 @@ function playlistCacheLabel(playlist) {
   return details.join(' · ');
 }
 function playlistCacheFailureText(error) {
+  if (error?.code === 'offline-cache-track-removed') return t('离线副本已在其他页面删除，可手动重试。',
+    'The offline copy was deleted in another page. Retry manually to cache it again.');
   if (error?.code === 'offline-cache-limit') return t('音频超出自动缓存预算，可增加上限或固定离线保存', 'Audio exceeds the cache budget. Increase the limit or save a pinned offline copy.');
   if (['offline-cache-paused', 'offline-cache-stale'].includes(error?.code)) return t('自动缓存已暂停', 'Caching is paused');
   if (error instanceof UncacheableAudioError) {
@@ -6675,8 +6972,10 @@ async function cacheNextPlaylistTrack() {
     playlistCacheFailures.delete(track.id);
     if (route === 'offline') render();
   } catch (error) {
+    if (error?.code === 'offline-cache-track-removed') recordCacheAttempt(track.id, policy.generation);
     if (!controller.signal.aborted) playlistCacheFailures.set(track.id, {
-      retryAt: error instanceof UncacheableAudioError || error.name === 'QuotaExceededError' || error.code === 'offline-cache-limit' ? Infinity : Date.now() + 60000,
+      retryAt: error instanceof UncacheableAudioError || error.name === 'QuotaExceededError' ||
+        ['offline-cache-limit', 'offline-cache-track-removed'].includes(error.code) ? Infinity : Date.now() + 60000,
       error,
     });
   } finally {
@@ -6722,6 +7021,7 @@ async function precachePlaylist(id) {
       } catch (error) {
         signal.throwIfAborted();
         if (['offline-cache-paused', 'offline-cache-stale'].includes(error.code)) throw error;
+        if (error.code === 'offline-cache-track-removed') recordCacheAttempt(track.id, policy.generation);
         job.failures++;
         playlistCacheFailures.set(track.id, { retryAt: Infinity, error });
       } finally { finish(); }
@@ -6781,6 +7081,50 @@ async function saveOriginalAudio(track) {
     announce(t('无法保存原始音频。请检查源文件是否可访问。', 'Could not save the original audio. Check that the source file is accessible.'));
   }
 }
+function updateDownloadTaskPanel() {
+  const panel = $('#download-task-panel');
+  const button = $('#download-tasks');
+  const task = playlistDownload || playlistDownloadNotice || preparedPlaylistDownload;
+  const label = t('下载任务', 'Download tasks');
+  button.hidden = !task;
+  button.title = label;
+  button.setAttribute('aria-label', label);
+  panel.setAttribute('aria-label', label);
+  panel.hidden = !task || downloadTaskHidden || (route === 'playlist/' + task.id && !downloadTaskPinnedOpen);
+  button.setAttribute('aria-expanded', String(!panel.hidden));
+  if (!task) return;
+  const running = task === playlistDownload;
+  const prepared = task === preparedPlaylistDownload;
+  $('[data-task-title]', panel).textContent = (task.playlistName || state.playlists.find(list => list.id === task.id)?.name || label);
+  $('[data-task-progress]', panel).textContent = running ? playlistZipProgress(task.processed, task.total) :
+    prepared ? t('歌单打包完成，可保存 ZIP 到本地。', 'The playlist ZIP is ready to save.') : task.message;
+  const meter = $('[data-task-meter]', panel);
+  meter.hidden = !running;
+  meter.max = Math.max(1, task.total || 1);
+  meter.value = (task.processed || 0) + (task.entryTotal ? Math.min(1, task.entryRead / task.entryTotal) : 0);
+  $('[data-task-detail]', panel).textContent = running ? task.currentName
+    ? t('校验原始音频：{name} · {read} / {total}', 'Checking original audio: {name} · {read} / {total}',
+      { name: task.currentName, read: cacheBytes(task.entryRead || 0), total: cacheBytes(task.entryTotal || 0) })
+    : t('正在读取原始音频…', 'Reading original audio…') : prepared && task.unsaved
+      ? t(' 有 {count} 首未能写入浏览器存储，仍可保存 ZIP。', ' Tracks not saved in the browser: {count}. You can still save the ZIP.', { count: task.unsaved })
+      : !prepared ? t('重试会复用已保存的完整副本。', 'Retry reuses complete copies already saved.') : '';
+  const open = $('[data-action="open-download-playlist"]', panel);
+  open.textContent = t('返回歌单', 'Open playlist');
+  open.hidden = !state.playlists.some(list => list.id === task.id);
+  const cancel = $('[data-action="cancel-playlist-download"]', panel);
+  cancel.textContent = t('取消下载歌单', 'Cancel playlist download');
+  cancel.hidden = !running;
+  const retry = $('[data-action="retry-download-task"]', panel);
+  retry.textContent = t('重试下载', 'Retry download');
+  retry.hidden = running || prepared || open.hidden;
+  retry.disabled = Boolean(playlistPrecache);
+  const saveLink = $('[data-task-save]', panel);
+  saveLink.hidden = !prepared;
+  saveLink.textContent = t('保存 ZIP 到本地', 'Save ZIP');
+  if (prepared) { saveLink.href = task.url; saveLink.download = task.name; }
+  else saveLink.removeAttribute('href');
+  $('[data-action="hide-download-tasks"]', panel).textContent = t('隐藏任务', 'Hide task');
+}
 async function downloadPlaylist(id) {
   const list = state.playlists.find(item => item.id === id);
   if (!list || playlistDownload || playlistPrecache) return;
@@ -6788,9 +7132,12 @@ async function downloadPlaylist(id) {
   if (!items.length) return announce(t('歌单里还没有歌曲。', 'This playlist is empty.'));
   if (items.some(({ track }) => !canDownloadTrack(track))) return announce(t('歌单中有曲目缺少音源。请连接对应网盘或重新导入本地文件。', 'Some tracks have no audio source. Reconnect the cloud drive or reimport the local files.'));
   const { name } = list;
-  const job = { id, controller: new AbortController(), trackIds: new Set(items.map(item => item.id)),
+  const job = { id, playlistName: name, controller: new AbortController(), trackIds: new Set(items.map(item => item.id)),
     processed: 0, total: items.length, unsaved: 0 };
   playlistDownload = job;
+  playlistDownloadNotice = undefined;
+  downloadTaskHidden = false;
+  downloadTaskPinnedOpen = false;
   const signal = job.controller.signal;
   pendingPlaylistCache?.controller.abort();
   render();
@@ -6806,10 +7153,16 @@ async function downloadPlaylist(id) {
         try {
           const downloadSignal = AbortSignal.any([signal, AbortSignal.timeout(240000)]);
           const local = track.provider === 'local';
+          const deletionToken = await offlineTrackDeletionToken(track.id);
+          job.currentName = undefined;
+          updateDownloadTaskPanel();
           const cached = await readOfflineBlob(track.id);
           if (cached && !local) {
-            try { if (!await pinOfflineTrack(track.id)) job.unsaved++; }
-            catch { job.unsaved++; }
+            try { if (!await pinOfflineTrack(track.id, { deletionToken })) job.unsaved++; }
+            catch (error) {
+              if (error?.code === 'offline-cache-track-removed') throw error;
+              job.unsaved++;
+            }
           }
           const blob = cached || await fetchAudioBlob(track.src, {
             signal: downloadSignal, allowUnknownType: local, maxBytes: playlistAudioLimit,
@@ -6818,21 +7171,38 @@ async function downloadPlaylist(id) {
           signal.throwIfAborted();
           if (!cached && !local) {
             try {
-              await saveOfflineTrack(track, blob, { signal: downloadSignal, coverSource: customAlbumArtwork(track), coverIdentity: customAlbumArtworkIdentity(track) });
+              await saveOfflineTrack(track, blob, { signal: downloadSignal, deletionToken,
+                coverSource: customAlbumArtwork(track), coverIdentity: customAlbumArtworkIdentity(track) });
               state.cacheExclusions = state.cacheExclusions.filter(value => value !== track.id);
               playlistCacheFailures.delete(track.id);
-            } catch { job.unsaved++; }
+            } catch (error) {
+              if (error?.code === 'offline-cache-track-removed') throw new InterfaceError('此歌曲的离线副本已在其他页面删除，请重新开始下载。',
+                'This offline copy was deleted in another page. Start a new download.');
+              job.unsaved++;
+            }
           }
+          if (await offlineTrackDeletionToken(track.id) !== deletionToken) throw new InterfaceError('此歌曲的离线副本已在其他页面删除，请重新开始下载。',
+            'This offline copy was deleted in another page. Start a new download.');
           signal.throwIfAborted();
           yield { name: downloadAudioName(track, blob.type), blob };
         } catch (error) {
-          const detail = displayError(error, t('无法读取音频。', 'Could not read the audio.'));
+          const detail = error?.code === 'offline-cache-track-removed'
+            ? t('此歌曲的离线副本已在其他页面删除，请重新开始下载。', 'This offline copy was deleted in another page. Start a new download.')
+            : displayError(error, t('无法读取音频。', 'Could not read the audio.'));
           throw new Error(t('无法下载「{title}」。{detail}', 'Could not download “{title}”. {detail}', { title: track.title, detail }), { cause: error });
         }
         finally { finish(); }
       }
-    })(), { signal, onProgress({ processed }) {
+    })(), { signal, onEntryProgress({ name, readBytes, totalBytes }) {
+      job.currentName = name;
+      job.entryRead = readBytes;
+      job.entryTotal = totalBytes;
+      updateDownloadTaskPanel();
+    }, onProgress({ processed }) {
       job.processed = processed;
+      job.entryRead = 0;
+      job.entryTotal = 0;
+      updateDownloadTaskPanel();
       const status = $('[data-playlist-export-status]', content);
       if (status && route === 'playlist/' + id) status.textContent = playlistZipProgress(processed, job.total);
       updatePlaylistCacheStatus();
@@ -6840,12 +7210,14 @@ async function downloadPlaylist(id) {
     signal.throwIfAborted();
     if (preparedPlaylistDownload) URL.revokeObjectURL(preparedPlaylistDownload.url);
     const filename = name.replace(/[\x00-\x1f<>:"/\\|?*]/g, '_').trim().replace(/[. ]+$/g, '') || t('Groovebox 歌单', 'Groovebox Playlist');
-    preparedPlaylistDownload = { id, name: filename + '.zip', url: URL.createObjectURL(archive), total: job.total,
+    preparedPlaylistDownload = { id, playlistName: name, name: filename + '.zip', url: URL.createObjectURL(archive), total: job.total,
       unsaved: job.unsaved, trackIds: job.trackIds };
     announce(t('歌单打包完成，可保存 ZIP 到本地。', 'The playlist ZIP is ready to save.'));
   } catch (error) {
     const failure = error.cause ? error.message : displayError(error, t('无法下载歌单。', 'Could not download the playlist.'));
-    announce(signal.aborted ? t('已取消歌单下载。', 'Playlist download canceled.') : failure);
+    const message = signal.aborted ? t('已取消歌单下载。', 'Playlist download canceled.') : failure;
+    playlistDownloadNotice = { id, playlistName: name, message };
+    announce(message);
   }
   finally {
     playlistDownload = undefined;
@@ -7513,7 +7885,7 @@ function exportBackup() {
     settings: serializedSettings(), ...serializePlaylistDates() });
 }
 function serializedSettings(settings = state.settings) {
-  return { ...settings, hiddenLibrarySources: [...settings.hiddenLibrarySources].map(([id, name]) => ({ id, name })),
+  return { ...settings, shortcuts: normalizeShortcuts(settings.shortcuts), hiddenLibrarySources: [...settings.hiddenLibrarySources].map(([id, name]) => ({ id, name })),
     directCloudSources: [...settings.directCloudSources],
     sourceFilenameRules: [...settings.sourceFilenameRules].map(([id, rule]) => ({ id, ...rule })) };
 }
@@ -7553,7 +7925,8 @@ async function restoreBackup(file) {
     if (restoringCatalog) return;
     assertCatalogWritable();
     requireCurrentPlaylistStorage();
-    const tracks = (Array.isArray(backup.tracks) ? backup.tracks : []).filter(validCloudTrack);
+    const tracks = (Array.isArray(backup.tracks) ? backup.tracks : [])
+      .flatMap(track => validCloudTrack(track) ? [track] : [audiusTrackRecord(track)].filter(Boolean));
     const snapshots = backup.scanSnapshots && typeof backup.scanSnapshots === 'object' && !Array.isArray(backup.scanSnapshots)
       ? backup.scanSnapshots : {};
     const portableSnapshots = Object.fromEntries(Object.entries(snapshots).filter(([id, index]) =>
@@ -7674,6 +8047,7 @@ function portableBackupValue(backup, tracks, snapshots, baseState) {
     if (hasSettings) {
       state.settings = {
         ...defaults,
+        shortcuts: normalizeShortcuts(backup.settings.shortcuts),
         hiddenLibrarySources: normalizeHiddenLibrarySources(backup.settings.hiddenLibrarySources),
         directCloudSources: normalizeDirectCloudSources(backup.settings.directCloudSources),
         sourceFilenameRules: normalizeSourceFilenameRules(backup.settings.sourceFilenameRules),
@@ -7760,7 +8134,89 @@ function finishPortableBackup(hasSettings) {
     announce(t('备份已恢复。', 'Backup restored.'));
 }
 
+function keyboardShortcutNames() {
+  return {
+    playPause: t('播放／暂停', 'Play / pause'), previous: t('上一首', 'Previous track'), next: t('下一首', 'Next track'),
+    seekBackward: t('后退 5 秒', 'Seek back 5 seconds'), seekForward: t('前进 5 秒', 'Seek forward 5 seconds'),
+    volumeUp: t('提高音量', 'Volume up'), volumeDown: t('降低音量', 'Volume down'),
+    favorite: t('收藏当前歌曲', 'Favorite current song'), queue: t('播放队列', 'Play queue'),
+  };
+}
+function keyboardShortcutsDialog() {
+  const names = keyboardShortcutNames();
+  openDialog(t('自定义快捷键', 'Customize keyboard shortcuts'), '<p>' +
+    esc(t('点击输入框后按下组合键。Delete 或 Backspace 取消绑定。快捷键在播放器窗口内生效，输入文字时暂停。',
+      'Focus a field and press a key combination. Delete or Backspace clears it. Shortcuts work within the player window and pause while typing.')) + '</p>' +
+    shortcutActions.map(action => '<label>' + esc(names[action]) + '<input readonly data-shortcut="' + action + '" aria-label="' +
+      esc(names[action]) + '" value="' + esc(shortcutLabel(state.settings.shortcuts[action])) + '"></label>').join('') +
+    '<p data-shortcut-status role="status"></p><div class="actions">' +
+    btn(t('恢复默认快捷键', 'Reset keyboard shortcuts'), 'rotate-ccw', 'reset-keyboard-shortcuts') +
+    btn(t('关闭', 'Close'), null, 'close-dialog') + '</div>');
+}
+function captureKeyboardShortcut(event, input) {
+  if (event.isComposing || event.key === 'Escape' || event.key === 'Tab') return;
+  event.preventDefault();
+  if (event.repeat) return;
+  const clear = ['Backspace', 'Delete'].includes(event.key) && !event.ctrlKey && !event.altKey && !event.metaKey;
+  const binding = clear ? null : shortcutFromEvent(event);
+  const status = $('[data-shortcut-status]', dialog);
+  if (!clear && !binding) {
+    status.textContent = t('此组合键不可用，请选择其他按键。', 'This key combination is unavailable. Choose another.');
+    return;
+  }
+  const label = shortcutLabel(binding);
+  if (binding && shortcutActions.some(action => action !== input.dataset.shortcut && shortcutLabel(state.settings.shortcuts[action]) === label)) {
+    status.textContent = t('此快捷键已被其他操作使用。', 'This shortcut is already used by another action.');
+    return;
+  }
+  const previous = state.settings.shortcuts;
+  state.settings.shortcuts = normalizeShortcuts({ ...previous, [input.dataset.shortcut]: binding });
+  if (!save({ strict: true })) {
+    state.settings.shortcuts = previous;
+    status.textContent = t('浏览器存储空间不足，部分更改可能无法保存。', 'Browser storage is full. Some changes may not be saved.');
+    return;
+  }
+  input.value = label;
+  status.textContent = t('快捷键已保存。', 'Keyboard shortcut saved.');
+}
+function runKeyboardShortcut(action) {
+  if (action === 'playPause') togglePlayback();
+  else if (action === 'previous') actions.previous();
+  else if (action === 'next') actions.next();
+  else if (action === 'seekBackward') player.seek(player.getState().currentTime - 5);
+  else if (action === 'seekForward') player.seek(player.getState().currentTime + 5);
+  else if (action === 'favorite') actions['favorite-current']();
+  else if (action === 'queue') actions['queue-panel']();
+  else if (action === 'volumeUp' || action === 'volumeDown') {
+    state.settings.volume = Math.max(0, Math.min(1, state.settings.volume + (action === 'volumeUp' ? .05 : -.05)));
+    player.volume(state.settings.volume);
+    save();
+  }
+}
 const actions = {
+  'toggle-download-tasks': () => {
+    downloadTaskHidden = !$('#download-task-panel').hidden;
+    downloadTaskPinnedOpen = !downloadTaskHidden;
+    updateDownloadTaskPanel();
+  },
+  'hide-download-tasks': () => { downloadTaskHidden = true; updateDownloadTaskPanel(); $('#download-tasks').focus(); },
+  'open-download-playlist': () => {
+    const task = playlistDownload || playlistDownloadNotice || preparedPlaylistDownload;
+    if (task && state.playlists.some(list => list.id === task.id)) go('playlist/' + task.id);
+  },
+  'retry-download-task': () => { if (playlistDownloadNotice) void downloadPlaylist(playlistDownloadNotice.id); },
+  'keyboard-shortcuts': keyboardShortcutsDialog,
+  'reset-keyboard-shortcuts': () => {
+    const previous = state.settings.shortcuts;
+    state.settings.shortcuts = normalizeShortcuts(defaultShortcuts);
+    if (!save({ strict: true })) {
+      state.settings.shortcuts = previous;
+      $('[data-shortcut-status]', dialog).textContent = t('浏览器存储空间不足，部分更改可能无法保存。',
+        'Browser storage is full. Some changes may not be saved.');
+      return;
+    }
+    keyboardShortcutsDialog();
+  },
   'retry-catalog-recovery': () => location.reload(),
   'discard-catalog-recovery': () => confirmAction(t('放弃未完成恢复', 'Discard Incomplete Restore'),
     t('放弃这次未完成的恢复并保留原有曲库与设置？', 'Discard this incomplete restore and keep the previous library and settings?'),
@@ -7798,6 +8254,32 @@ const actions = {
   forward: () => history.forward(),
   'open-sources': () => go('sources'),
   'play-library': () => playList(library()),
+  'play-chinese-music': target => playChineseMusic(target.dataset.id),
+  'retry-chinese-music': () => loadChineseMusic(chineseMusicSearch.query),
+  'show-mandopop': () => selectAudiusGenre(mandopopChart),
+  'play-audius': target => {
+    const tracks = audiusRecommendations.get(audiusGenre)?.tracks || [];
+    const index = tracks.findIndex(track => track.id === target.dataset.id);
+    if (index !== -1) playList(tracks, index);
+  },
+  'retry-audius': () => {
+    audiusRecommendations.delete(audiusGenre);
+    updateAudiusRecommendations();
+  },
+  'open-radio-discovery': () => {
+    $('#radio-discovery')?.scrollIntoView({ block: 'start' });
+    $('#chinese-radio-shortcut')?.focus({ preventScroll: true });
+  },
+  'chinese-radio': () => selectRadioFilters({ country: '', language: 'chinese' }),
+  'retry-radio': () => {
+    if (radioFilters.failed) radioFilters = undefined;
+    if (radioResults.failed) radioResults = undefined;
+    updateRadioDiscovery();
+  },
+  'play-radio': target => {
+    const track = radioResults?.tracks?.find(track => track.id === target.dataset.id);
+    if (track) playList([track]);
+  },
   'play-random-album': playRandomAlbum,
   'shuffle-artist': () => playShuffledList(playRows),
   'play-view': () => playList(playRows, playlistStartIndex(playPlaylistContexts, playlistResumeBookmarks), {
@@ -7846,7 +8328,7 @@ const actions = {
   'search-genre': target => go('genre/' + target.dataset.id),
   'artist-album': target => go('album/' + target.dataset.id),
   favorite: target => favorite(find(target.dataset.id)),
-  'favorite-current': () => favorite(player.getState().track || (state.settings.demos && demoTracks[0])),
+  'favorite-current': () => favorite(player.getState().track || availableDemoTracks()[0]),
   'favorite-menu': target => { dialog.close(); favorite(find(target.dataset.id)); },
   'track-menu': target => trackMenu(find(target.dataset.id)),
   'compatible-play': target => { const track = find(target.dataset.id); dialog.close(); void prepareCompatibleAudio(track); },
@@ -8302,7 +8784,10 @@ document.addEventListener('click', event => {
 });
 dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close(); });
 dialog.addEventListener('close', cancelClosedLyricRequest);
-dialog.addEventListener('close', () => { dialogRevision++; });
+dialog.addEventListener('close', () => {
+  dialogRevision++;
+  if (!dialog.open) $('.chinese-music-video', dialog)?.remove();
+});
 $('.topbar').addEventListener('click', event => {
   if (!folderViewIsOpen() || event.target.closest?.('button, a, input, label')) return;
   scrollWorkspaceToTop();
@@ -8473,8 +8958,16 @@ $('#background-file').addEventListener('change', async event => {
 content.addEventListener('error', event => {
   if (event.target.classList?.contains('folder-cover')) event.target.outerHTML = icon('folder');
 }, true);
+content.addEventListener('input', event => {
+  if (event.target.matches('.chinese-music-form input')) chineseMusicInput = event.target.value;
+});
 content.addEventListener('submit', event => {
   const form = event.target;
+  if (form.dataset.form === 'chinese-music') {
+    event.preventDefault();
+    loadChineseMusic(chineseMusicInput.trim().slice(0, 80));
+    return;
+  }
   const artist = form.dataset.form === 'artist-rules';
   if (!artist && form.dataset.form !== 'genre-rules') return;
   event.preventDefault();
@@ -8494,6 +8987,17 @@ content.addEventListener('submit', event => {
 });
 content.addEventListener('change', event => {
   const input = event.target;
+  if (input.id === 'audius-genre') {
+    selectAudiusGenre(input.value);
+    return;
+  }
+  if (input.id === 'radio-country' || input.id === 'radio-language') {
+    const country = input.id === 'radio-country';
+    if (!input.value || (country ? radioCountryCode : radioLanguage).test(input.value)) {
+      selectRadioFilters({ ...radioQuery, [country ? 'country' : 'language']: input.value });
+    }
+    return;
+  }
   if (input.dataset.eq !== undefined) {
     const index = Number(input.dataset.eq);
     if (!Number.isInteger(index) || index < 0 || index >= state.settings.eq.length) return;
@@ -8548,7 +9052,6 @@ content.addEventListener('change', event => {
     selectionAnchor = -1;
     save();
     render();
-    $('#sort')?.focus({ preventScroll: true });
     return;
   }
   if (input.id === 'speed') { state.settings.speed = Number(input.value); applySettings(); save(); }
@@ -8717,6 +9220,9 @@ $('.play-info').addEventListener('mousedown', event => {
   if (suppressedPointerClickWithin === event.currentTarget) event.preventDefault();
 });
 document.addEventListener('keydown', event => {
+  const shortcutInput = event.target.closest?.('[data-shortcut]');
+  if (shortcutInput && dialog.open) { captureKeyboardShortcut(event, shortcutInput); return; }
+  if (event.defaultPrevented || event.isComposing) return;
   const lyricFocus = document.body.hasAttribute('data-immersive-lyric-focus');
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' && !dialog.open && !lyricFocus) {
     event.preventDefault(); search.focus(); search.select(); return;
@@ -8732,9 +9238,13 @@ document.addEventListener('keydown', event => {
     else if (innerWidth <= 1000) showPanel(false);
   }
   if (dialog.open || event.target.closest?.('input,textarea,select,button,a,[contenteditable],.queue-list')) return;
-  if (event.code === 'Space') { event.preventDefault(); togglePlayback(); }
-  if (event.code === 'ArrowRight') player.seek(player.getState().currentTime + 5);
-  if (event.code === 'ArrowLeft') player.seek(player.getState().currentTime - 5);
+  const binding = shortcutFromEvent(event);
+  if (!binding) return;
+  const action = shortcutActions.find(action => shortcutLabel(state.settings.shortcuts[action]) === shortcutLabel(binding));
+  if (!action) return;
+  event.preventDefault();
+  if (event.repeat && !['seekBackward', 'seekForward', 'volumeUp', 'volumeDown'].includes(action)) return;
+  runKeyboardShortcut(action);
 });
 if ('mediaSession' in navigator) {
   for (const [action, handler] of Object.entries({
@@ -8749,6 +9259,7 @@ if ('mediaSession' in navigator) {
 for (const event of ['playing', 'pause', 'ended', 'emptied']) audio.addEventListener(event, updateScreenLock);
 audio.addEventListener('timeupdate', checkSleepTimer);
 for (const event of ['loadstart', 'loadedmetadata', 'emptied', 'playing']) audio.addEventListener(event, updateOpusOutputGain);
+audio.addEventListener('loadstart', () => { if (eqNodes) applyEqualizer(); });
 document.addEventListener('visibilitychange', updateScreenLock);
 document.addEventListener('visibilitychange', pauseWhenHidden);
 document.addEventListener('visibilitychange', checkSleepTimer);
@@ -8874,7 +9385,8 @@ subscribeCloudCatalogs(({ sources, scope }, { remote }) => {
   }
 });
 const unopened = !player.getState().queue.length;
-const tracksForRestore = unopened && Array.isArray(loaded.queue) ? new Map(allTracks().map(track => [track.id, track])) : undefined;
+const tracksForRestore = unopened && Array.isArray(loaded.queue) ? new Map(allTracks()
+  .filter(track => track.provider !== 'demo' || visibleInLibrary(track)).map(track => [track.id, track])) : undefined;
 const restored = unopened && Array.isArray(loaded.queue) ? loaded.queue.flatMap((id, offset) => {
   const track = tracksForRestore.get(id);
   return track ? [{ track, offset }] : [];
@@ -8894,7 +9406,8 @@ if (restored.length) {
   }
   await player.load(restored.map(entry => entry.track), Math.max(0, original), false, session);
 } else if (unopened && state.settings.demos) {
-  await player.load(demoTracks, 0, false);
+  const demos = availableDemoTracks();
+  if (demos.length) await player.load(demos, 0, false);
 }
 ready = true;
 render();

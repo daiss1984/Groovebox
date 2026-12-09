@@ -1,5 +1,6 @@
 const repeatModes = ['off', 'all', 'one'];
 const shuffleHistoryLimit = 512;
+const liveStartupTimeout = 20_000;
 
 function mergePlayedRanges(previous, played) {
   const ranges = previous.slice();
@@ -196,6 +197,12 @@ export function createPlayer(audio, {
     preloadedUrl = undefined;
   }
 
+  function setMediaUrl(src) {
+    if (/^https:\/\//.test(src)) audio.crossOrigin = 'anonymous';
+    else audio.removeAttribute('crossorigin');
+    audio.src = src;
+  }
+
   function cancelSourceChange() {
     const change = active?.sourceChange;
     if (!change) return;
@@ -228,7 +235,7 @@ export function createPlayer(audio, {
       signal.addEventListener('abort', fail, { once: true });
       try {
         audio.pause();
-        audio.src = src;
+        setMediaUrl(src);
         audio.load();
       } catch { fail(); }
     });
@@ -308,10 +315,23 @@ export function createPlayer(audio, {
     selection.failureReported = false;
     const request = ++selection.playRequest;
     try {
-      return Promise.resolve(audio.play()).then(
+      const playing = Promise.resolve(audio.play()).then(
         () => active === selection && selection.wantsPlayback,
         error => selection.playRequest === request && error?.name !== 'AbortError' ? reportFailure(selection, error) : false,
       );
+      if (!selection.entry.track.live) return playing;
+      let timeout;
+      const deadline = new Promise(resolve => {
+        timeout = setTimeout(() => {
+          if (active === selection && selection.playRequest === request && selection.wantsPlayback) {
+            selection.ready = false;
+            stopMedia();
+            reportFailure(selection, new Error('Live stream did not start.'));
+          }
+          resolve(false);
+        }, liveStartupTimeout);
+      });
+      return Promise.race([playing, deadline]).finally(() => clearTimeout(timeout));
     } catch (error) {
       return Promise.resolve(reportFailure(selection, error));
     }
@@ -346,7 +366,7 @@ export function createPlayer(audio, {
       if (active !== selection) return false;
       const src = typeof resolved === 'string' ? resolved : resolved?.src;
       if (!src) throw new Error('No playable source is available for this track.');
-      audio.src = src;
+      setMediaUrl(src);
       if (initialPosition !== undefined) audio.currentTime = initialPosition;
       selection.ready = true;
       notify();
@@ -443,7 +463,7 @@ export function createPlayer(audio, {
 
   function next(automatic = false) {
     if (!active) return play(0);
-    if (automatic && repeatMode === 'one') return select(active.entry, true);
+    if (automatic && repeatMode === 'one' && !active.entry.track.live) return select(active.entry, true);
 
     let entry;
     if (shuffled) {
@@ -457,7 +477,7 @@ export function createPlayer(audio, {
 
   function previous() {
     if (!active) return Promise.resolve(false);
-    if (active.ready && audio.currentTime > 3) {
+    if (!active.entry.track.live && active.ready && audio.currentTime > 3) {
       seek(0);
       return Promise.resolve(true);
     }
@@ -475,7 +495,7 @@ export function createPlayer(audio, {
   }
 
   function seek(seconds) {
-    if (!active?.ready || !Number.isFinite(seconds)) return;
+    if (!active?.ready || active.entry.track.live || !Number.isFinite(seconds)) return;
     const duration = Number.isFinite(audio.duration) ? audio.duration : Infinity;
     const change = active.sourceChange?.reloading ? active.sourceChange : undefined;
     const position = Math.min(change?.duration || duration, Math.max(0, seconds));

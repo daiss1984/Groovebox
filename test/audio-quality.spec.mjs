@@ -286,8 +286,15 @@ test('applies album tags to separate songs, backfills old imports and falls back
   await page.addInitScript(() => {
     const Context = window.AudioContext || window.webkitAudioContext;
     const createGain = Context.prototype.createGain;
+    window.preampRamps = [];
     Context.prototype.createGain = function () {
       window.audioFixtureGain = createGain.call(this);
+      const parameter = window.audioFixtureGain.gain;
+      const ramp = parameter.linearRampToValueAtTime.bind(parameter);
+      parameter.linearRampToValueAtTime = (value, time) => {
+        window.preampRamps.push({ value, duration: time - this.currentTime });
+        return ramp(value, time);
+      };
       return window.audioFixtureGain;
     };
   });
@@ -327,8 +334,14 @@ test('applies album tags to separate songs, backfills old imports and falls back
   await expect(mode).toHaveValue('track');
   await enabled.press('Space');
   await expect.poll(actualGain).toBeCloseTo(10 ** (-3 / 20), 4);
+  const originalSource = (await nativeAudio(page)).src;
   await mode.selectOption('album');
   await expect.poll(actualGain).toBeCloseTo(10 ** (-8 / 20), 4);
+  const ramps = await page.evaluate(() => window.preampRamps);
+  expect(ramps).toHaveLength(1);
+  expect(ramps[0].value).toBeCloseTo(10 ** (-8 / 20), 4);
+  expect(ramps[0].duration).toBeCloseTo(0.03, 2);
+  expect(await nativeAudio(page)).toMatchObject({ src: originalSource, paused: false });
 
   await page.reload();
   await expect(mode).toHaveValue('album');

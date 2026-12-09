@@ -6,6 +6,30 @@ const sortControl = page => page.getByRole('combobox', { name: '排序', exact: 
 const visibleTitles = page => page.locator('#content tbody .track-name');
 const queueTitles = page => page.locator('#now .queue-row .track-name');
 
+test('keeps the album sort control mounted when source status finishes loading', async ({ page }) => {
+  let respond;
+  const pending = new Promise(resolve => { respond = resolve; });
+  await page.route('**/api/baidu/status', async route => {
+    await pending;
+    await route.fulfill({ json: { configured: true, connected: true } });
+  });
+  try {
+    await page.goto('/#albums');
+    const sort = sortControl(page);
+    await expect(sort).toBeEnabled();
+    await sort.focus();
+    const original = await sort.elementHandle();
+    respond();
+    await expect(page.locator('#source-indicator')).toHaveClass(/is-connected/);
+    expect(await sort.evaluate((control, previous) => control === previous, original)).toBe(true);
+    await expect(sort).toBeFocused();
+    await sort.selectOption('release-year');
+    await expect(sort).toHaveValue('release-year');
+  } finally {
+    respond();
+  }
+});
+
 test('sorts a playlist and plays its displayed order without rewriting the saved sequence', async ({ page }) => {
   await page.goto('/#settings');
   await page.locator('#restore-file').setInputFiles({
@@ -231,7 +255,10 @@ test('sorts local albums by tagged release year and backfills existing imports',
   const sort = sortControl(page);
   await expect(cards).toHaveCount(3);
 
+  await expect(sort).toBeEnabled();
+  await sort.focus();
   await sort.selectOption('release-year');
+  await expect(sort).toBeFocused();
   await expect(cards.locator('strong')).toHaveText(['Year Z Older', 'Year A Newer', 'Year Untagged']);
   await expect(cards.locator('small')).toHaveText(['2 首歌曲 · 1996', '1 首歌曲 · 2024', '1 首歌曲']);
   await sort.selectOption('release-year-desc');

@@ -15,11 +15,12 @@ async function holdSourceDiscovery(page) {
   return { pending: pending.promise, release: release.resolve };
 }
 
-test('retains the focused track when startup source discovery rebuilds the songs list', async ({ page }) => {
+test('retains the focused track when startup source discovery updates the songs page', async ({ page }) => {
   const { pending, release } = await holdSourceDiscovery(page);
   try {
     await page.goto('/#songs');
     await pending;
+    await expect(page.getByRole('button', { name: '全部播放', exact: true })).toBeEnabled();
     const track = rows(page).filter({ hasText: 'Blue Static' }).locator('.track-main');
     await track.focus();
     await expect(track).toBeFocused();
@@ -27,7 +28,7 @@ test('retains the focused track when startup source discovery rebuilds the songs
 
     release();
     await expect(page.locator('#source-indicator')).toHaveClass('is-connected');
-    expect(await track.evaluate(element => window.focusedTrackBeforeDiscovery !== element)).toBe(true);
+    expect(await track.evaluate(element => window.focusedTrackBeforeDiscovery === element)).toBe(true);
     await expect(track).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(page.locator('#player-title')).toHaveText('Blue Static');

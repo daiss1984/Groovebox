@@ -23,6 +23,9 @@ import { createArtworkHandler } from './artwork.mjs';
 import { createListenBrainzHandler } from './listenbrainz.mjs';
 import { createMetadataHandler } from './metadata-api.mjs';
 import { createMetadataArtworkHandler } from './metadata-artwork-api.mjs';
+import { createAudiusHandler } from './audius.mjs';
+import { createRadioHandler } from './radio.mjs';
+import { createChineseMusicHandler } from './chinese-music.mjs';
 
 const root = fileURLToPath(new URL('../public', import.meta.url));
 const dataDirectory = process.env.GROOVEBOX_DATA_DIR ? resolve(process.env.GROOVEBOX_DATA_DIR) :
@@ -58,7 +61,7 @@ const transcode = createTranscodeHandler({
 });
 const requestHandlers = [baidu, gdrive, onedrive, dropbox, box, pcloud, aliyundrive, drive123, drive115, guangya, sources, cast, transcode,
   createArtworkHandler(), createListenBrainzHandler(), createMetadataHandler({ dataDir: dataDirectory }),
-  createMetadataArtworkHandler({ dataDir: dataDirectory })];
+  createMetadataArtworkHandler({ dataDir: dataDirectory }), createAudiusHandler(), createRadioHandler(), createChineseMusicHandler()];
 const mime = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml',
@@ -86,7 +89,7 @@ export const server = createServer(async (req, res) => {
     }
     if (!['GET', 'HEAD'].includes(req.method)) return res.writeHead(405, { Allow: 'GET, HEAD' }).end();
     if (url.pathname === '/index.html' || url.pathname === '/') {
-      res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:; connect-src 'self' blob: https://lrclib.net; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'");
+      res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: https:; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:; connect-src 'self' blob: https://lrclib.net; frame-src https://www.youtube-nocookie.com; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'");
     }
     const path = resolve(root, '.' + decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname));
     if (!path.startsWith(root + sep)) return res.writeHead(404).end();

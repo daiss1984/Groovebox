@@ -50,18 +50,33 @@ function uniqueName(value, used, nextNumbers) {
   }
 }
 
-async function crc32(blob, signal) {
+async function crc32(blob, signal, onRead) {
   const reader = blob.stream().getReader();
   const cancel = () => { void reader.cancel().catch(() => {}); };
   signal?.addEventListener('abort', cancel, { once: true });
   let crc = 0xffffffff;
+  let readBytes = 0;
+  let nextYield = 8 * 1024 * 1024;
   try {
     for (;;) {
       signal?.throwIfAborted();
       const { done, value } = await reader.read();
       signal?.throwIfAborted();
       if (done) return (crc ^ 0xffffffff) >>> 0;
-      for (const byte of value) crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 0xff];
+      // A stream chunk itself can contain the entire Blob in some runtimes.
+      for (let offset = 0; offset < value.byteLength; offset += 8 * 1024 * 1024) {
+        const part = value.subarray(offset, offset + 8 * 1024 * 1024);
+        for (const byte of part) crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 0xff];
+        readBytes += part.byteLength;
+        onRead?.(readBytes);
+        if (readBytes >= nextYield) {
+          // Blob streams can resolve every read in microtasks. Give paint and input
+          // a task turn so a large checksum cannot starve the Cancel button.
+          await new Promise(resolve => setTimeout(resolve, 0));
+          signal?.throwIfAborted();
+          nextYield = readBytes + 8 * 1024 * 1024;
+        }
+      }
     }
   } finally {
     signal?.removeEventListener('abort', cancel);
@@ -114,7 +129,7 @@ function endRecord(count, size, offset) {
 
 // Packs original bytes as stored entries. Keep each audio file as a Blob part so
 // calculating its checksum never requires materializing a buffer for the archive.
-export async function buildPlaylistArchive(entries, { signal, onProgress } = {}) {
+export async function buildPlaylistArchive(entries, { signal, onProgress, onEntryProgress } = {}) {
   signal?.throwIfAborted();
   const data = [];
   const central = [];
@@ -138,7 +153,11 @@ export async function buildPlaylistArchive(entries, { signal, onProgress } = {})
     if (nextOffset + nextCentralSize + endRecordSize > maxArchiveBytes) {
       throw new RangeError('歌单超过 4 GB 的 ZIP 大小上限。');
     }
-    const crc = await crc32(blob, signal);
+    const entryProgress = readBytes => onEntryProgress?.({
+      processed: central.length, total, bytes, name, readBytes, totalBytes: blob.size,
+    });
+    entryProgress(0);
+    const crc = await crc32(blob, signal, entryProgress);
     data.push(localRecord(filename, blob.size, crc), blob);
     central.push(centralRecord(filename, blob.size, crc, offset));
     offset = nextOffset;

@@ -42,6 +42,7 @@
         <label class="search"><i data-icon="search"></i><input id="search" placeholder="搜索歌曲、艺人、专辑、文件夹、风格…" autocomplete="off" type="search" aria-label="搜索"><kbd>⌘ K</kbd></label>
       </div>
       <div class="top-right">
+        <button type="button" class="icon-btn" id="download-tasks" data-action="toggle-download-tasks" aria-label="下载任务" title="下载任务" hidden><i data-icon="download"></i></button>
         <button type="button" class="icon-btn" id="scroll-top" data-action="scroll-top" aria-label="回到顶部" title="回到顶部" hidden><i data-icon="arrow-up-to-line"></i></button>
         <button class="connect-btn" data-nav="sources" aria-label="连接网盘"><i data-icon="cloud"></i><span>连接网盘</span></button>
         <button class="avatar" data-nav="settings" aria-label="设置" title="设置">G</button>
@@ -71,6 +72,19 @@
     <button class="icon-btn fullscreen" data-action="immersive" aria-label="沉浸播放" title="沉浸播放"><i data-icon="maximize-2"></i></button>
   </div>
 </footer>
+<aside id="download-task-panel" class="download-task-panel" aria-label="下载任务" hidden>
+  <h2 data-task-title></h2>
+  <p data-task-progress role="status"></p>
+  <progress data-task-meter></progress>
+  <p data-task-detail></p>
+  <div class="actions">
+    <button class="btn" data-action="open-download-playlist"></button>
+    <button class="btn" data-action="cancel-playlist-download"></button>
+    <button class="btn" data-action="retry-download-task"></button>
+    <a class="btn primary" data-task-save download hidden></a>
+    <button class="btn" data-action="hide-download-tasks"></button>
+  </div>
+</aside>
 <audio id="audio" preload="metadata"></audio>
 <input id="import-files" type="file" hidden multiple accept="audio/*,.flac,.m4a,.ape,.opus,.ogg,.aiff,.aac,.dsf,.dff,.wv,.tta,.dts,.lrc,.vtt,.yrc,.qrc,.krc">
 <input id="import-folder" type="file" hidden multiple webkitdirectory>

@@ -33,14 +33,14 @@ test('wraps long titles in narrow lists and the queue, preserves playback and re
   const row = placement(page);
   const name = row.locator('.track-name');
   await expect(name).toHaveText(title);
-  expect(await lines(name)).toBe(1);
+  await expect.poll(() => lines(name)).toBe(1);
   await page.goto('/#settings');
   const setting = page.getByRole('checkbox', { name: '多行显示歌曲标题', exact: true });
   await expect(setting).not.toBeChecked();
   await setting.check();
   await page.goto('/#songs');
   await expect.poll(() => lines(name)).toBeGreaterThan(1);
-  expect(await lines(row.locator('.track-artist'))).toBe(1);
+  await expect.poll(() => lines(row.locator('.track-artist'))).toBe(1);
   const overflow = () => page.evaluate(() =>
     document.documentElement.scrollWidth > document.documentElement.clientWidth);
   expect(await overflow()).toBe(false);
@@ -63,7 +63,7 @@ test('wraps long titles in narrow lists and the queue, preserves playback and re
   expect(JSON.parse(await readFile(file, 'utf8')).settings.multilineTrackTitles).toBe(true);
   await setting.uncheck();
   await page.goto('/#songs');
-  expect(await lines(name)).toBe(1);
+  await expect.poll(() => lines(name)).toBe(1);
   await page.goto('/#settings');
   await page.locator('#restore-file').setInputFiles(file);
   await expect(setting).toBeChecked();

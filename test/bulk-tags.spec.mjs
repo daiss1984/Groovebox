@@ -112,8 +112,14 @@ test('reads visible cloud tags in bounded ranges, cancels a pending read and ski
     await expect(row(page, taggedTitle('C') + ' Fixture')).toBeVisible();
     await expect(action(page, 'read-tags-bulk')).toBeDisabled();
     await page.locator('#sidebar [data-nav=albums]').press('Enter');
-    await page.getByRole('combobox', { name: '排序', exact: true }).selectOption('release-year');
     const albums = page.locator('#content [data-action=group]').filter({ has: page.getByText(/^Fixture [ABC]$/) });
+    // Exercise sorting after the restored albums have reached the catalog.
+    await expect(albums).toHaveCount(3);
+    const sort = page.getByRole('combobox', { name: '排序', exact: true });
+    await expect(sort).toBeEnabled();
+    await sort.focus();
+    await sort.selectOption('release-year');
+    await expect(sort).toHaveValue('release-year');
     await expect(albums.locator('strong')).toHaveText(['Fixture B', 'Fixture A', 'Fixture C']);
     await expect(albums.locator('small')).toHaveText(['1 首歌曲 · 1999 · Fixture Ensemble', '1 首歌曲 · 2005', '1 首歌曲']);
   } finally {

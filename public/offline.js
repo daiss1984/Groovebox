@@ -1,5 +1,5 @@
 import { binaryBlob, needsBinaryFallback, toBinary, transactionRequest } from './media-storage.js';
-import { automaticEvictions, checkAutomaticCache, defaultAudioCacheMiB, offlineCacheStats, validAudioCacheLimit } from './offline-policy.js';
+import { OfflineCachePolicyError, automaticEvictions, checkAutomaticCache, defaultAudioCacheMiB, offlineCacheStats, validAudioCacheLimit } from './offline-policy.js';
 
 export { OfflineCachePolicyError, defaultAudioCacheMiB, minimumAudioCacheMiB } from './offline-policy.js';
 
@@ -10,6 +10,7 @@ const coverTable = 'folder-covers';
 const entryTable = 'cache-entries';
 const policyTable = 'cache-policy';
 const policyKey = 'audio';
+const deletionKey = id => 'track-deletion:' + id;
 const media = new Map();
 const retiredMedia = new Set();
 const storedEntries = new Map();
@@ -73,7 +74,7 @@ async function store(mode, operation, table = 'audio') {
   return transactionRequest(await database(), table, mode, operation);
 }
 
-async function cacheTransaction({ write = false, mediaTables = false, id } = {}, work) {
+async function cacheTransaction({ write = false, mediaTables = false, id, deletionId } = {}, work) {
   const tables = [entryTable, policyTable, ...(mediaTables ? ['audio', coverTable] : [])];
   let result, failure;
   try {
@@ -81,7 +82,8 @@ async function cacheTransaction({ write = false, mediaTables = false, id } = {},
       const policyStore = transaction.objectStore(policyTable);
       const policy = policyStore.get(policyKey);
       const entries = id === undefined ? metadata.getAll() : metadata.get(id);
-      let remaining = 2;
+      const deletion = deletionId === undefined ? undefined : policyStore.get(deletionKey(deletionId));
+      let remaining = deletion ? 3 : 2;
       const receive = (request, callback) => { request.onsuccess = () => {
         try { callback(request.result); }
         catch (error) { failure = error; transaction.abort(); }
@@ -96,10 +98,13 @@ async function cacheTransaction({ write = false, mediaTables = false, id } = {},
         const cover = mediaTables && transaction.objectStore(coverTable);
         const remove = id => { metadata.delete(id); audio.delete(id); cover.delete(id); };
         const setResult = value => { result = value; };
-        result = work({ policy: value, rows, savePolicy, saveEntry, audio, cover, remove, receive, setResult });
+        const deletionToken = deletion?.result ?? '';
+        const markDeleted = () => policyStore.put(crypto.randomUUID(), deletionKey(deletionId));
+        result = work({ policy: value, rows, savePolicy, saveEntry, audio, cover, remove, receive, setResult, deletionToken, markDeleted });
       };
       receive(policy, ready);
       receive(entries, ready);
+      if (deletion) receive(deletion, ready);
     }, tables);
   } catch (error) { throw failure ?? error; }
   return result;
@@ -146,6 +151,13 @@ export function hydrateOffline() { return refreshCache(false); }
 export function readOfflineCachePolicy() { return refreshCache(false); }
 export async function offlineCacheGeneration() {
   return (await store('readonly', entries => entries.get(policyKey), policyTable))?.generation ?? 0;
+}
+// Capture before a download begins; never refresh this token while committing its result.
+export async function offlineTrackDeletionToken(id) {
+  return (await store('readonly', entries => entries.get(deletionKey(id)), policyTable)) ?? '';
+}
+function checkTrackDeletion(actual, expected) {
+  if (expected !== undefined && actual !== expected) throw new OfflineCachePolicyError('offline-cache-track-removed');
 }
 export function subscribeOfflineCache(listener) {
   cacheListeners.add(listener);
@@ -200,9 +212,10 @@ function updateAccess(entry, mode, { policy, saveEntry, savePolicy }) {
   return mode === 'pinned';
 }
 
-async function findOfflineEntry(id, mode, generation, signal) {
-  const { entry, promoted } = await cacheTransaction({ write: true, id }, access => {
+async function findOfflineEntry(id, mode, generation, signal, deletionToken) {
+  const { entry, promoted } = await cacheTransaction({ write: true, id, deletionId: deletionToken === undefined ? undefined : id }, access => {
     signal?.throwIfAborted();
+    checkTrackDeletion(access.deletionToken, deletionToken);
     if (mode === 'automatic') checkAutomaticCache(access.policy, generation);
     const entry = access.rows[0];
     return { entry, promoted: entry && updateAccess(entry, mode, access) };
@@ -211,7 +224,9 @@ async function findOfflineEntry(id, mode, generation, signal) {
   return entry;
 }
 
-export async function pinOfflineTrack(id) { return Boolean(await findOfflineEntry(id, 'pinned')); }
+export async function pinOfflineTrack(id, { deletionToken } = {}) {
+  return Boolean(await findOfflineEntry(id, 'pinned', undefined, undefined, deletionToken));
+}
 export function authenticatedFolderCover(track) {
   const url = track?.folderCover;
   if (typeof url !== 'string' || typeof track.id !== 'string') return '';
@@ -361,10 +376,11 @@ async function fetchCover(source, id, signal, custom = false) {
   } catch { /* The audio copy remains available if artwork cannot be saved. */ }
 }
 
-async function storeMedia(record, artwork, { mode, generation, signal }) {
+async function storeMedia(record, artwork, { mode, generation, signal, deletionToken }) {
   const { id } = record;
-  const change = await cacheTransaction({ write: true, mediaTables: true }, access => {
+  const change = await cacheTransaction({ write: true, mediaTables: true, deletionId: id }, access => {
     signal?.throwIfAborted();
+    checkTrackDeletion(access.deletionToken, deletionToken);
     const { policy, rows, saveEntry, savePolicy, audio, cover, remove } = access;
     const bytes = bodySize(record);
     const coverBytes = bodySize(artwork);
@@ -404,13 +420,15 @@ async function persistMedia(record, cover, options) {
 
 export async function cacheAudio(track, options = {}) {
   const { mode = 'pinned', generation, signal } = options;
-  if (await findOfflineEntry(track.id, mode, generation, signal)) return;
+  const deletionToken = options.deletionToken ?? await offlineTrackDeletionToken(track.id);
+  if (await findOfflineEntry(track.id, mode, generation, signal, deletionToken)) return;
   const blob = await fetchAudioBlob(track.src, options);
-  await saveOfflineTrack(track, blob, options);
+  await saveOfflineTrack(track, blob, { ...options, deletionToken });
 }
-export async function saveOfflineTrack(track, blob, { signal, coverSource, coverIdentity, mode = 'pinned', generation } = {}) {
+export async function saveOfflineTrack(track, blob, { signal, coverSource, coverIdentity, mode = 'pinned', generation, deletionToken } = {}) {
   const { id } = track;
-  if (await findOfflineEntry(id, mode, generation, signal)) return;
+  deletionToken ??= await offlineTrackDeletionToken(id);
+  if (await findOfflineEntry(id, mode, generation, signal, deletionToken)) return;
   signal?.throwIfAborted();
   let cover = await fetchCover(authenticatedFolderCover(track), track.id, signal);
   if (!cover && typeof coverSource === 'string' && customCoverPath.test(coverSource)) {
@@ -420,7 +438,7 @@ export async function saveOfflineTrack(track, blob, { signal, coverSource, cover
   }
   signal?.throwIfAborted();
   const record = { id, blob };
-  const options = { mode, generation, signal };
+  const options = { mode, generation, signal, deletionToken };
   try {
     await persistMedia(record, cover, options);
   } catch (error) {
@@ -431,7 +449,10 @@ export async function saveOfflineTrack(track, blob, { signal, coverSource, cover
   }
 }
 export async function removeOffline(id) {
-  await cacheTransaction({ write: true, mediaTables: true, id }, ({ remove }) => remove(id));
+  await cacheTransaction({ write: true, mediaTables: true, id, deletionId: id }, ({ remove, markDeleted }) => {
+    markDeleted();
+    remove(id);
+  });
   forgetMemory(id, false);
   await changedCache();
 }

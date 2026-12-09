@@ -131,3 +131,48 @@ test('rejects oversized requests before reading a Blob and supports early and in
   }), { name: 'AbortError' });
   assert.equal(cancelled, true);
 });
+
+test('reports checksum bytes separately from completed archive files and yields so cancellation can run', async () => {
+  const first = file('first.wav', new Uint8Array(32 * 1024 * 1024));
+  const second = file('second.wav', 'second');
+  const cancel = new AbortController();
+  let timerFired = false;
+  let last = null;
+  let started = false;
+  const completed = [];
+  await assert.rejects(buildPlaylistArchive([first, second], {
+    signal: cancel.signal,
+    onEntryProgress(value) {
+      if (!started) {
+        started = true;
+        assert.deepEqual(value, { processed: 0, total: 2, bytes: 0, name: 'first.wav', readBytes: 0, totalBytes: first.blob.size });
+        setTimeout(() => { timerFired = true; cancel.abort(); }, 0);
+      }
+      assert.equal(value.processed, 0);
+      assert.equal(value.bytes, 0);
+      assert.equal(value.totalBytes, first.blob.size);
+      assert.ok(value.readBytes >= (last?.readBytes ?? 0));
+      last = value;
+    },
+    onProgress(value) { completed.push(value); },
+  }), { name: 'AbortError' });
+  assert.equal(timerFired, true);
+  assert.ok(last.readBytes > 0 && last.readBytes < first.blob.size);
+  assert.deepEqual(completed, []);
+});
+
+test('starts each entry at zero while retaining only the bytes of previously completed entries', async () => {
+  const events = [];
+  await buildPlaylistArchive([file('first.wav', 'first'), file('second.wav', 'second'), file('empty.wav', '')], {
+    onEntryProgress(value) { events.push(value); },
+  });
+  assert.deepEqual(events.filter(event => event.readBytes === 0), [
+    { processed: 0, total: 3, bytes: 0, name: 'first.wav', readBytes: 0, totalBytes: 5 },
+    { processed: 1, total: 3, bytes: 5, name: 'second.wav', readBytes: 0, totalBytes: 6 },
+    { processed: 2, total: 3, bytes: 11, name: 'empty.wav', readBytes: 0, totalBytes: 0 },
+  ]);
+  assert.deepEqual(events.filter(event => event.readBytes > 0), [
+    { processed: 0, total: 3, bytes: 0, name: 'first.wav', readBytes: 5, totalBytes: 5 },
+    { processed: 1, total: 3, bytes: 5, name: 'second.wav', readBytes: 6, totalBytes: 6 },
+  ]);
+});

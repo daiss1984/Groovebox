@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
-import { parseBuffer } from 'music-metadata';
+import { parseBuffer, updateBuffer } from 'music-metadata';
 
 const ffmpeg = process.env.FFMPEG_PATH;
 const shape = {
@@ -83,7 +83,16 @@ test('displays actual FLAC and AAC facts on both playback views and after restor
 for (const useMp3 of [false, true]) {
   test('separates actual ' + (useMp3 ? 'MP3' : 'FLAC') + ' compatibility audio and returns to the original WAV', async ({ page }) => {
     test.skip(!ffmpeg, 'Set FFMPEG_PATH for actual compatibility audio');
-    await stage(page);
+    await stage(page, [], { replayGain: true });
+    await page.addInitScript(() => {
+      const Context = window.AudioContext || window.webkitAudioContext;
+      const createGain = Context.prototype.createGain;
+      Context.prototype.createGain = function () {
+        const node = createGain.call(this);
+        window.compatibilityPreamp ??= node.gain;
+        return node;
+      };
+    });
     if (useMp3) await page.addInitScript(() => {
       const native = HTMLMediaElement.prototype.canPlayType;
       HTMLMediaElement.prototype.canPlayType = function (type) {
@@ -91,6 +100,9 @@ for (const useMp3 of [false, true]) {
       };
     });
     const wav = await makeAudio('wav', 'Encoding WAV', 96000);
+    wav.buffer = Buffer.from(await updateBuffer(wav.buffer, {
+      replaygain_track_gain: '+6 dB', replaygain_track_peak: '0.5',
+    }));
     await page.goto('/#songs');
     await page.locator('#import-files').setInputFiles(wav);
     const menu = audioRow(page, 'Encoding WAV').getByRole('button', { name: 'Track Options' });
@@ -113,11 +125,16 @@ for (const useMp3 of [false, true]) {
       ? 'Browser compatibility audio: MP3 · ' + rate + ' kbps · 48 kHz'
       : 'Browser compatibility audio: FLAC · ' + rate + ' kbps · 96 kHz · 24-bit');
     await expect(capLine(page)).toHaveCount(0);
+    await page.locator('#player-toggle').press('Enter');
+    await expect.poll(() => currentTime(page)).toBeGreaterThan(0.1);
+    const preamp = () => page.evaluate(() => window.compatibilityPreamp?.value);
+    await expect.poll(preamp).toBeCloseTo(10 ** (-1 / 20), 3);
     await menu.press('Enter');
     await page.getByRole('button', { name: 'Return to Original Audio', exact: true }).press('Enter');
     await expect(page.locator('#toast')).toHaveText('Switched to original audio.');
     await expect(compatibilityLine(page)).toHaveCount(0);
     await expect(sourceLine(page)).toContainText('PCM (WAV) · 2304 kbps');
+    await expect.poll(preamp).toBeCloseTo(10 ** (-1 / 20) / 0.5, 3);
   });
 }
 

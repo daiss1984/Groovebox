@@ -57,6 +57,10 @@ export default defineConfig({
       BAIDU_CLIENT_ID: '',
       BAIDU_CLIENT_SECRET: '',
       BAIDU_REDIRECT_URI: '',
+      AUDIUS_DISABLED: '1',
+      RADIO_BROWSER_DISABLED: '1',
+      YOUTUBE_FEEDS_DISABLED: '1',
+      YOUTUBE_DATA_API_KEY: '',
     },
   },
 });

@@ -58,6 +58,40 @@ async function refreshLibrary(page) {
   await expect(page.locator('#toast')).toContainText('曲库已刷新');
 }
 
+test('keeps a song menu keypress active while cloud status finishes loading', async ({ page }) => {
+  let respond;
+  const pending = new Promise(resolve => { respond = resolve; });
+  await page.route('**/api/gdrive/status', async route => {
+    await pending;
+    await route.fulfill({ json: { configured: true, connected: true } });
+  });
+  await page.addInitScript(() => {
+    localStorage.setItem('groovebox.state.v1', JSON.stringify({
+      settings: { demos: false },
+      tracks: [{ id: 'gdrive:1', provider: 'gdrive', title: 'Drive track', src: '/api/gdrive/stream?id=1' }],
+      scanSnapshots: { gdrive: [['/', [], ['gdrive:1']]] },
+    }));
+  });
+  try {
+    await page.goto('/#songs');
+    await expect(page.getByRole('button', { name: '全部播放', exact: true })).toBeEnabled();
+    const menu = trackMenu(trackRow(page, 'gdrive:1'));
+    await menu.focus();
+    const original = await menu.elementHandle();
+
+    await page.keyboard.down('Space');
+    respond();
+    await expect(page.locator('#source-indicator')).toHaveClass(/is-connected/);
+    await expect(page.getByRole('button', { name: '刷新曲库', exact: true })).toBeVisible();
+    expect(await menu.evaluate((control, previous) => control === previous, original)).toBe(true);
+    await page.keyboard.up('Space');
+
+    await expect(dialogButton(page, '离线保存')).toBeVisible();
+  } finally {
+    respond();
+  }
+});
+
 test('removes a Baidu track from its row context menu and preserves its download by default', async ({ page }) => {
   const { openSource, mutations } = await mockLibrary(page, 'baidu', ['Baidu Download', 'Other Baidu Track']);
   const download = trackRow(page, 'baidu:1');
@@ -176,4 +210,71 @@ test('keeps an imported local song available until its browser copy is explicitl
   await expect(song).toHaveCount(0);
   await nav(page, 'songs').press('Enter');
   await importFile();
+});
+
+test('removes selected demo songs, preserves unselected songs, and persists after reload', async ({ page }) => {
+  await page.goto('/#songs');
+  const first = trackRow(page, 'demo-1');
+  const second = trackRow(page, 'demo-2');
+  await page.getByRole('button', { name: '多选', exact: true }).press('Enter');
+  await first.getByRole('checkbox').check();
+  await second.getByRole('checkbox').check();
+  const remove = page.getByRole('button', { name: '从曲库移除所选', exact: true });
+  await expect(remove).toBeEnabled();
+  await remove.press('Enter');
+  await dialogButton(page, '取消').press('Enter');
+  await expect(first).toBeVisible();
+  await remove.press('Enter');
+  await dialogButton(page, '确认').press('Enter');
+  await expect(first).toHaveCount(0);
+  await expect(second).toHaveCount(0);
+  await expect(trackRow(page, 'demo-3')).toBeVisible();
+  await page.reload();
+  await expect(first).toHaveCount(0);
+  await expect(second).toHaveCount(0);
+  await trackMenu(trackRow(page, 'demo-3')).press('Enter');
+  await dialogButton(page, '从曲库移除').press('Enter');
+  await dialogButton(page, '确认').press('Enter');
+  await expect(trackRow(page, 'demo-3')).toHaveCount(0);
+  await page.reload();
+  await expect(trackRow(page, 'demo-3')).toHaveCount(0);
+  await expect(trackRow(page, 'demo-4')).toBeVisible();
+});
+
+test('removing every demo leaves the player empty after reopening', async ({ page }) => {
+  await page.goto('/#songs');
+  await page.getByRole('button', { name: '多选', exact: true }).press('Enter');
+  await page.locator('#select-all-tracks').check();
+  await page.getByRole('button', { name: '从曲库移除所选', exact: true }).press('Enter');
+  await dialogButton(page, '确认').press('Enter');
+  await expect(page.locator('#content tr[data-track]')).toHaveCount(0);
+  await expect(page.locator('#player-title')).toHaveText('选择一首歌曲');
+  await page.reload();
+  await expect(page.locator('#content tr[data-track]')).toHaveCount(0);
+  await expect(page.locator('#player-title')).toHaveText('选择一首歌曲');
+  expect(await page.locator('#audio').evaluate(audio => audio.getAttribute('src'))).toBeFalsy();
+});
+
+test('startup demo fallback excludes songs already removed from the library', async ({ page }) => {
+  await page.addInitScript(() => {
+    if (!localStorage.getItem('groovebox.state.v1')) localStorage.setItem('groovebox.state.v1',
+      JSON.stringify({ removedLibraryTracks: ['demo-1'], queue: [] }));
+  });
+  await page.goto('/#songs');
+  await expect(trackRow(page, 'demo-1')).toHaveCount(0);
+  await expect(page.locator('#player-title')).toHaveText('Blue Static');
+  await page.reload();
+  await expect(page.locator('#player-title')).toHaveText('Blue Static');
+});
+
+test('does not restore a removed demo from an older saved queue', async ({ page }) => {
+  await page.addInitScript(() => {
+    if (!localStorage.getItem('groovebox.state.v1')) localStorage.setItem('groovebox.state.v1',
+      JSON.stringify({ removedLibraryTracks: ['demo-1'], queue: ['demo-1', 'demo-2'], index: 0 }));
+  });
+  await page.goto('/#songs');
+  await expect(trackRow(page, 'demo-1')).toHaveCount(0);
+  await expect(page.locator('#player-title')).toHaveText('Blue Static');
+  await page.reload();
+  await expect(page.locator('#player-title')).toHaveText('Blue Static');
 });

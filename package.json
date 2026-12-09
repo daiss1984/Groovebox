@@ -1,6 +1,6 @@
 {
   "name": "groovebox",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
   "private": true,
   "scripts": {
@@ -16,6 +16,7 @@
     "fast-xml-parser": "^5.12.1",
     "lucide-static": "^1.77.0",
     "music-metadata": "^12.7.0",
+    "opencc-js": "^1.4.2",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
