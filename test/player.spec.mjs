@@ -163,7 +163,7 @@ test('imports local WAV and timed LRC, then plays both after browser reload', as
 test('Baidu source explains missing app credentials', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: '连接网盘' }).click();
-  await expect(page.getByRole('heading', { name: '音乐来源' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '媒体来源' })).toBeVisible();
   await expect(page.getByText('百度网盘', { exact: true })).toBeVisible();
   await action(page, 'baidu-source').click();
   const dialog = page.locator('#dialog');

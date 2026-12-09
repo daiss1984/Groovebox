@@ -208,6 +208,8 @@ body.panel-open .now[data-visible-queue]{display:flex;flex-direction:column}
 .download-filters input{max-width:100%}
 .playlist-download-status p:empty{display:none}
 .player{height:var(--player-h);display:grid;grid-template-columns:minmax(140px,1fr) minmax(240px,1.85fr) minmax(140px,1fr);align-items:center;gap:16px;padding:10px 23px 12px;background:var(--panel);border-top:1px solid var(--line);position:relative;z-index:12}
+body[data-videos]{--player-h:0px}
+body[data-videos] .player{display:none}
 .player-track,.player-options{min-width:0;display:flex;align-items:center;gap:10px}
 .play-art{width:52px;height:52px;border-radius:8px;overflow:hidden;background:var(--panel2);display:grid;place-items:center;flex:none;padding:0;color:var(--accent)}
 .play-info{min-width:0;padding:3px 0;text-align:left;border-radius:4px;user-select:none}
@@ -245,6 +247,24 @@ input[type=range]::-moz-range-thumb{width:10px;height:10px;border:0;border-radiu
 .source-card>svg{color:var(--accent);width:23px;height:23px}
 .source-card-group{display:grid;grid-template-rows:1fr auto;gap:6px;min-width:0}
 .source-card-group>.btn{justify-self:start}
+.video-section-heading{font-size:17px;font-weight:700}
+.video-folder-controls{display:flex;align-items:end;flex-wrap:wrap;gap:12px;margin-bottom:18px}
+.video-folder-controls .breadcrumbs{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-width:0}
+.video-source-picker{min-width:min(100%,170px);max-width:100%}
+.video-source-picker select{min-width:0;min-height:40px;color:var(--text);font:inherit}
+.video-group+.video-group{margin-top:20px}
+.video-files{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:7px;list-style:none;padding:0;margin:8px 0 0}
+.video-files li{display:flex;align-items:center;gap:4px;min-width:0}
+.video-files li>.icon-btn{flex:none}
+.video-files .folder-row{width:100%;height:100%;min-height:42px}
+.video-files svg{flex:none;width:18px;height:18px}
+.video-files span{min-width:0;overflow-wrap:anywhere}
+#cloud-video-panel{max-width:960px;margin:0 0 22px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+#cloud-video-panel .section-head{align-items:center;margin-bottom:8px}
+#cloud-video-panel h2{min-width:0;overflow-wrap:anywhere}
+#cloud-video-panel video{display:block;width:100%;max-height:min(62dvh,680px);aspect-ratio:16/9;background:#000;border-radius:8px}
+#cloud-video-panel p{margin-top:8px}
+#saved-videos{margin:0 0 22px}
 .folder-list{display:grid;gap:5px;margin-bottom:14px}
 .folder-row{display:flex;align-items:center;gap:13px;padding:11px 12px;border-radius:8px;text-align:left;background:var(--panel);border:1px solid var(--line)}
 .folder-row:hover{border-color:var(--accent)}

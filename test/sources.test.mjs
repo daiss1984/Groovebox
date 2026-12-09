@@ -143,6 +143,41 @@ test('WebDAV exposes authenticated file modification dates and replaces missing 
   assert.equal(Object.hasOwn(after[1], 'modified'), false);
 });
 
+test('WebDAV lists video separately and proxies it with its video MIME and byte range', async t => {
+  const movie = '/share/clip.mp4';
+  const { target, app } = await fixture(t, async (req, res, url) => {
+    if (url.pathname === movie && req.method !== 'PROPFIND') {
+      assert.equal(req.headers.range, 'bytes=1-3');
+      return res.writeHead(206, {
+        'Content-Type': 'application/octet-stream', 'Content-Range': 'bytes 1-3/6', 'Content-Length': 3, 'Accept-Ranges': 'bytes',
+      }).end(req.method === 'HEAD' ? undefined : audioBytes.subarray(1, 4));
+    }
+    assert.equal(req.method, 'PROPFIND');
+    req.resume();
+    res.writeHead(207, { 'Content-Type': 'application/xml' }).end('<d:multistatus xmlns:d="DAV:">' +
+      davEntry(url.pathname, 'self', true) + davEntry('/share/recording.m4a', 'recording.m4a', false, 'audio/mp4') +
+      davEntry(movie, '旅行.mp4', false, 'application/octet-stream') + '</d:multistatus>');
+  });
+  const source = await connect(app, { type: 'webdav', name: 'Mixed media', url: target + '/share', username, password });
+  const items = await list(app, source);
+  const audio = items.find(item => item.name === 'recording.m4a');
+  const video = items.find(item => item.name === '旅行.mp4');
+  assert.ok(audio.streamUrl);
+  assert.equal(audio.videoUrl, undefined);
+  assert.ok(video.videoUrl);
+  assert.equal(video.streamUrl, undefined);
+  for (const method of ['GET', 'HEAD']) {
+    const res = await fetch(app + video.videoUrl, { method, headers: { Cookie: source.cookie, Range: 'bytes=1-3' } });
+    assert.equal(res.status, 206);
+    assert.equal(res.headers.get('content-type'), 'video/mp4');
+    assert.equal(res.headers.get('content-range'), 'bytes 1-3/6');
+    assert.deepEqual([...new Uint8Array(await res.arrayBuffer())], method === 'HEAD' ? [] : [20, 30, 40]);
+  }
+  const isolated = await fetch(app + video.videoUrl);
+  assert.equal(isolated.status, 404);
+  await isolated.json();
+});
+
 test('WebDAV probes auth, browses a Unicode folder and guards streaming by origin and session', async t => {
   const folder = '/music/' + encodeURIComponent('中文 歌曲') + '/';
   const file = folder + encodeURIComponent('夜色 & 风.mp3');

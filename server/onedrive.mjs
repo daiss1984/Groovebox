@@ -1,3 +1,4 @@
+import { fileStreamLinks, videoType, isVideoType } from './video-type.mjs';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { posix } from 'node:path';
 import { Readable } from 'node:stream';
@@ -143,11 +144,13 @@ async function parseJson(response) {
   throw new OnedriveError(502, 'OneDrive 返回了无效的响应。');
 }
 
-function itemType(file) {
+function itemType(file, includeVideo = false) {
   if (!file?.file || file.folder || typeof file.name !== 'string') return null;
   const extension = posix.extname(file.name).toLowerCase();
   if (extension === '.lrc' || extension === '.vtt') return 'lyrics';
   const mime = String(file.file.mimeType || '').toLowerCase();
+  const video = includeVideo && videoType(file.name, mime);
+  if (video) return video;
   return audioTypes.get(extension) || (/^audio\/[a-z0-9.+-]+$/.test(mime) ? mime : null);
 }
 
@@ -168,11 +171,11 @@ function publicItem(file, account, driveId) {
   if (typeof file?.id !== 'string' || !itemKey.test(file.id) ||
       typeof file.name !== 'string' || !file.name) return null;
   const folder = Boolean(file.folder);
-  const type = itemType(file);
+  const type = itemType(file, true);
   return {
     id: file.id, name: file.name, path: file.id, folder, size: Number(file.size) || 0,
-    streamUrl: type ? prefix + '/stream?id=' + encodeURIComponent(file.id) : null,
-    ...(type && type !== 'lyrics' ? {
+    ...fileStreamLinks(type, prefix + '/stream?id=' + encodeURIComponent(file.id)),
+    ...(type && type !== 'lyrics' && !isVideoType(type) ? {
       ...audioMetadata(file.audio),
       ...(account && file.parentReference?.driveId === driveId && !file.remoteItem && !file.deleted && { backupAccount: account }),
     } : {}),
@@ -553,7 +556,7 @@ export function createOnedriveHandler({ env = process.env, request = globalThis.
       const metadata = new URL(base);
       metadata.searchParams.set('$select', 'id,name,size,file,folder');
       const info = await parseJson(await graphRequest(session, metadata, { signal: controller.signal }));
-      const type = itemType(info);
+      const type = itemType(info, true);
       if (!type) throw new OnedriveError(415, '请选择支持的 OneDrive 音频或歌词文件。');
       if (type === 'lyrics' && Number(info.size) > lyricsLimit) {
         throw new OnedriveError(413, 'OneDrive 歌词文件超过 1 MB。');

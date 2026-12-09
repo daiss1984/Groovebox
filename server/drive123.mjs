@@ -1,3 +1,4 @@
+import { fileStreamLinks, videoType } from './video-type.mjs';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { posix } from 'node:path';
 import { Readable } from 'node:stream';
@@ -98,10 +99,12 @@ function visible(file) {
   return file && Number(file.trashed ?? 0) === 0 && Number(file.status ?? 0) <= 100;
 }
 
-function mediaType(file) {
+function mediaType(file, includeVideo = false) {
   if (!visible(file) || Number(file.type) !== 0 || typeof file.filename !== 'string') return null;
   const ext = posix.extname(file.filename).toLowerCase();
   if (ext === '.lrc' || ext === '.vtt') return 'lyrics';
+  const video = includeVideo && videoType(file.filename, '');
+  if (video) return video;
   return audioTypes.get(ext) || null;
 }
 
@@ -115,7 +118,7 @@ function publicItem(file) {
     path: id,
     folder: Number(file.type) === 1,
     size: Number(file.size) || 0,
-    streamUrl: mediaType(file) ? prefix + '/stream?id=' + id : null,
+    ...fileStreamLinks(mediaType(file, true), prefix + '/stream?id=' + id),
   };
 }
 
@@ -347,7 +350,7 @@ export function createDrive123Handler({ env = process.env, request = globalThis.
     res.once('close', abort);
     try {
       const metadata = await api(session, '/api/v1/file/detail', { fileID: fileid }, controller.signal);
-      const type = mediaType(metadata);
+      const type = mediaType(metadata, true);
       if (!type) throw new Drive123Error(415, '请选择支持的 123 云盘 音频或歌词文件。');
       if (type === 'lyrics' && Number(metadata.size) > lyricsLimit) {
         throw new Drive123Error(413, '123 云盘 歌词文件超过 1 MB。');

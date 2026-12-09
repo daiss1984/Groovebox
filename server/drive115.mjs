@@ -1,3 +1,4 @@
+import { fileStreamLinks, videoType } from './video-type.mjs';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { posix } from 'node:path';
 import { Readable } from 'node:stream';
@@ -95,10 +96,12 @@ function fileId(value) {
   return /^(?:0|[1-9]\d{0,18})$/.test(text) && BigInt(text) <= 9223372036854775807n ? text : '';
 }
 
-function mediaType(name) {
+function mediaType(name, includeVideo = false) {
   if (typeof name !== 'string') return null;
   const ext = posix.extname(name).toLowerCase();
   if (ext === '.lrc' || ext === '.vtt') return 'lyrics';
+  const video = includeVideo && videoType(name, '');
+  if (video) return video;
   return audioTypes.get(ext) || null;
 }
 
@@ -115,7 +118,7 @@ function publicItem(file) {
     path: id,
     folder,
     size: Number(file.fs) || 0,
-    streamUrl: !folder && mediaType(file.fn) ? prefix + '/stream?id=' + id : null,
+    ...fileStreamLinks(!folder && mediaType(file.fn, true), prefix + '/stream?id=' + id),
     ...(Number.isFinite(duration) && duration > 0 ? { duration } : {}),
   };
 }
@@ -349,7 +352,7 @@ export function createDrive115Handler({ env = process.env, request = globalThis.
     try {
       const detail = await api(session, '/open/folder/get_info', { query: { file_id: fileid }, signal: controller.signal });
       const metadata = detail.data;
-      const type = String(metadata?.file_category) === '1' ? mediaType(metadata.file_name) : null;
+      const type = String(metadata?.file_category) === '1' ? mediaType(metadata.file_name, true) : null;
       if (!type) throw new Drive115Error(415, '请选择支持的 115 网盘音频或歌词文件。');
       if (type === 'lyrics' && Number(metadata.size_byte) > lyricsLimit) {
         throw new Drive115Error(413, '115 网盘歌词文件超过 1 MB。');

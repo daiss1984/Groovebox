@@ -1,3 +1,4 @@
+import { fileStreamLinks, videoType } from './video-type.mjs';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { posix } from 'node:path'
 import { Readable } from 'node:stream'
@@ -218,7 +219,7 @@ function listItem(file) {
   if (!id || !name || !path) return null
   return {
     id, name, path, folder, size: Number(file.size) || 0,
-    streamUrl: !folder && (getAudioType(name) || isLyrics(name)) ? prefix + '/stream?id=' + id : null,
+    ...fileStreamLinks(!folder && (videoType(name) || getAudioType(name) || isLyrics(name)), prefix + '/stream?id=' + id),
   }
 }
 
@@ -786,7 +787,7 @@ export function createBaiduHandler({ env = process.env, request = globalThis.fet
       const file = value.list?.[0]
       if (!file || Number(file.errno ?? 0) !== 0) throw new BaiduError(404, '找不到百度网盘文件。')
       const name = decodeText(file.filename ?? file.server_filename ?? file.path)
-      const mime = getAudioType(name)
+      const mime = videoType(name) || getAudioType(name)
       const lyrics = isLyrics(name)
       if ((!mime && !lyrics) || Number(file.isdir) === 1) {
         throw new BaiduError(415, '请选择支持的音频或歌词文件。')

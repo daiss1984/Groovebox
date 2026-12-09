@@ -1,4 +1,5 @@
 import { SourceSessionStoreError } from './source-session-store.mjs';
+import { isVideoType } from './video-type.mjs';
 
 const opaqueKey = /^[A-Za-z0-9_-]{24}$/;
 const mediaKey = /^[A-Za-z0-9_-]{24}(?:-lyrics)?$/;
@@ -135,7 +136,8 @@ function mediaLocation(source, input, scoped) {
   if (folderCoverCandidates !== undefined) result.folderCoverCandidates = coverCandidates(source, folderCoverCandidates, scoped);
   if (!Object.keys(result).length) invalid();
   if (sidecar === true) result.sidecar = true;
-  if (typeof type === 'string' && /^audio\/[a-z\d.+-]+$/i.test(type)) result.type = type;
+  if (typeof type === 'string' && (/^audio\/[a-z\d.+-]+$/i.test(type) ||
+      (['webdav', 'smb'].includes(source.type) && isVideoType(type)))) result.type = type;
   const safeSize = sizeValue(size);
   if (safeSize !== undefined) result.size = safeSize;
   if (typeof key === 'string') result.key = checkedText(key, 8192);

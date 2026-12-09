@@ -95,13 +95,14 @@ test('Google Drive authorization verifies browser cookie, state and PKCE', async
   assert.equal((await get('/list', { headers: { cookie: authCookie } })).status, 401);
 });
 
-test('Google Drive paginates a directory, refreshes once, and proxies partial audio and lyrics', async (t) => {
+test('Google Drive paginates a directory, refreshes once, and proxies audio, video and lyrics', async (t) => {
   const requests = [];
   let refreshCount = 0;
   const song = { id: 'file_v1', name: '夜曲.m4a', mimeType: 'audio/mp4', size: '8000' };
+  const video = { id: 'file_movie', name: '旅行.mp4', mimeType: 'video/mp4', size: '8000' };
   const lyrics = { id: 'lrc_abc', name: '夜曲.lrc', mimeType: 'text/plain', size: '16' };
   const folder = { id: 'folder_1', name: '我的唱片', mimeType: 'application/vnd.google-apps.folder' };
-  const playable = new Map([[song.id, song], [lyrics.id, lyrics]]);
+  const playable = new Map([[song.id, song], [lyrics.id, lyrics], [video.id, video]]);
   const { connect, get } = await fixture(t, async (endpoint, options) => {
     const url = new URL(endpoint);
     requests.push([url, options]);
@@ -118,7 +119,7 @@ test('Google Drive paginates a directory, refreshes once, and proxies partial au
     assert.equal(url.searchParams.has('access_token'), false);
     if (url.pathname.endsWith('/files')) {
       if (url.searchParams.get('q').includes("'folder_1'")) return Response.json({ files: [song, lyrics] });
-      if (url.searchParams.get('pageToken') === 'page-two') return Response.json({ files: [lyrics] });
+      if (url.searchParams.get('pageToken') === 'page-two') return Response.json({ files: [lyrics, video] });
       return Response.json({ files: [folder, song, { id: 'doc_id', name: '文档', mimeType: 'application/vnd.google-apps.document' }], nextPageToken: 'page-two' });
     }
     const id = url.pathname.split('/').at(-1);
@@ -141,6 +142,7 @@ test('Google Drive paginates a directory, refreshes once, and proxies partial au
     { id: folder.id, name: folder.name, path: folder.id, folder: true, size: 0, streamUrl: null },
     { id: song.id, name: song.name, path: song.id, folder: false, size: 8000, streamUrl: prefix + '/stream?id=' + song.id },
     { id: lyrics.id, name: lyrics.name, path: lyrics.id, folder: false, size: 16, streamUrl: prefix + '/stream?id=' + lyrics.id },
+    { id: video.id, name: video.name, path: video.id, folder: false, size: 8000, streamUrl: null, videoUrl: prefix + '/stream?id=' + video.id },
   ]);
   assert.equal(refreshCount, 1);
   assert.equal(requests.filter(([url]) => url.searchParams.get('pageToken') === 'page-two').length, 1);
@@ -150,6 +152,11 @@ test('Google Drive paginates a directory, refreshes once, and proxies partial au
   assert.equal(audio.headers.get('content-range'), 'bytes 4-7/8000');
   assert.equal(audio.headers.get('content-type'), 'audio/mp4');
   assert.deepEqual([...new Uint8Array(await audio.arrayBuffer())], [1, 2, 3, 4]);
+  const clip = await get('/stream?id=' + video.id, { headers: { cookie, range: 'bytes=4-7' } });
+  assert.equal(clip.status, 206);
+  assert.equal(clip.headers.get('content-type'), 'video/mp4');
+  assert.equal(clip.headers.get('content-range'), 'bytes 4-7/8000');
+  assert.deepEqual([...new Uint8Array(await clip.arrayBuffer())], [1, 2, 3, 4]);
   const head = await get('/stream?id=' + song.id, { method: 'HEAD', headers: { cookie, range: 'bytes=4-7' } });
   assert.equal(head.status, 206);
   assert.equal(await head.text(), '');

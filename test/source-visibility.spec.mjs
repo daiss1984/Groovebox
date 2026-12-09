@@ -147,9 +147,9 @@ test('keeps a source page open when a local import finishes after navigating awa
   });
   await requested.promise;
   await nav(page, 'sources').press('Enter');
-  await expect(content(page).getByRole('heading', { name: '音乐来源' })).toBeVisible();
+  await expect(content(page).getByRole('heading', { name: '媒体来源' })).toBeVisible();
   release.resolve();
   await expect(page.getByRole('status').filter({ hasText: '已导入或更新 1 首本地歌曲' })).toBeVisible();
-  await expect(content(page).getByRole('heading', { name: '音乐来源' })).toBeVisible();
+  await expect(content(page).getByRole('heading', { name: '媒体来源' })).toBeVisible();
   await expect(page).toHaveURL(/#sources$/);
 });

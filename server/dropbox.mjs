@@ -1,3 +1,4 @@
+import { fileStreamLinks, videoType } from './video-type.mjs';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { extname } from 'node:path';
 import { Readable } from 'node:stream';
@@ -100,8 +101,10 @@ function redirect(res, destination, cookies) {
   res.writeHead(303, { Location: destination, 'Set-Cookie': cookies }).end();
 }
 
-function mediaType(file) {
+function mediaType(file, includeVideo = false) {
   if (file?.['.tag'] !== 'file' || file.is_downloadable === false) return null;
+  const video = includeVideo && videoType(file.name, '');
+  if (video) return video;
   const extension = extname(String(file.name || '')).toLowerCase();
   if (extension === '.lrc' || extension === '.vtt') return 'lyric';
   return supportedAudio.get(extension) || null;
@@ -110,11 +113,11 @@ function mediaType(file) {
 function publicItem(file) {
   if (!fileKey.test(file?.id ?? '') || typeof file.name !== 'string' || !file.name) return null;
   const folder = file['.tag'] === 'folder';
-  const type = mediaType(file);
+  const type = mediaType(file, true);
   if (!folder && !type) return null;
   return {
     id: file.id, name: file.name, path: file.id, folder, size: Number(file.size) || 0,
-    streamUrl: type ? prefix + '/stream?id=' + encodeURIComponent(file.id) : null,
+    ...fileStreamLinks(type, prefix + '/stream?id=' + encodeURIComponent(file.id)),
   };
 }
 
@@ -397,7 +400,7 @@ export function createDropboxHandler({ env = process.env, request = globalThis.f
       const info = await parseJson(await dropboxRequest(session, api + 'get_metadata', {
         body: { path: id }, signal: controller.signal,
       }));
-      const type = mediaType(info);
+      const type = mediaType(info, true);
       if (!type) throw new DropboxError(415, '此 Dropbox 文件不是可播放的音频或歌词。');
       if (type === 'lyric' && Number(info.size) > 1_000_000) throw new DropboxError(413, 'Dropbox 歌词文件过大。');
 

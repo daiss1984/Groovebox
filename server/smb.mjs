@@ -5,6 +5,7 @@ import { isIP } from 'node:net';
 import { extname } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { isVideoType, videoType } from './video-type.mjs';
 import { fileURLToPath } from 'node:url';
 import { imageSignature } from './artwork.mjs';
 
@@ -189,7 +190,7 @@ export function createSmbSource(input, { env = process.env } = {}) {
         }
         const suffix = extname(item.name).toLowerCase();
         const sidecar = suffix === '.lrc' || suffix === '.vtt';
-        const mime = audioTypes.get(suffix);
+        const mime = !item.folder && !sidecar ? videoType(item.name) || audioTypes.get(suffix) : undefined;
         if (!item.folder && !sidecar && !mime) continue;
         records.push({
           key: 'smb:' + path, name: item.name, path, folder: Boolean(item.folder), location: parts,
@@ -201,7 +202,7 @@ export function createSmbSource(input, { env = process.env } = {}) {
         const candidates = [...coverTypes.keys()].map(name => covers.get(name)).filter(Boolean);
         const id = createHash('sha256').update(JSON.stringify(['smb-cover', candidates])).digest('base64url').slice(0, 24);
         const folderCover = { id, candidates };
-        for (const record of records) if (!record.folder && !record.sidecar) record.folderCover = folderCover;
+        for (const record of records) if (!record.folder && !record.sidecar && !isVideoType(record.type)) record.folderCover = folderCover;
       }
       return records;
     } finally {

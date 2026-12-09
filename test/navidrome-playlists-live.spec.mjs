@@ -159,7 +159,7 @@ test('real Navidrome playlists preserve order and repeated songs during playback
     const headers = { Origin: new URL(page.url()).origin };
     expect((await page.request.delete(`/api/sources/${source.id}`, { headers })).status()).toBe(200);
     await page.reload();
-    await expect(page.getByRole('button', { name: '前往音乐来源', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '前往媒体来源', exact: true })).toBeVisible();
     await expect(page.locator('.track-table .track-name')).toHaveText(expectedTitles);
     await page.getByRole('button', { name: '播放歌单', exact: true }).press('Enter');
     await expect.poll(() => page.locator('#audio').evaluate(player => player.currentSrc.startsWith('blob:') &&

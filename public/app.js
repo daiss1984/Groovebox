@@ -8,6 +8,7 @@ import { describePlaybackEncoding } from './audio-encoding.js';
 import { createPlaybackCheckins } from './playback-checkins.js';
 import { createListenBrainzPlayback } from './listenbrainz-playback.js';
 import { createUuid } from './uuid.js';
+import { listVideoEntries, saveVideoEntry, readVideoFile, removeVideoEntry, removeSourceVideos } from './video-library.js';
 import { audiusAudio, audiusGenres, audiusTrackPage, audiusTrackRecord, mandopopChart } from './audius.js';
 import { radioAudio, radioCountryCode, radioLanguage, radioStation } from './radio.js';
 import { demoTracks } from './demo.js';
@@ -383,6 +384,15 @@ let sourceRegistryError;
 const navidromeHomeAlbums = new Map();
 let cloud = null;
 let cloudRequest = 0;
+let videoBrowse;
+let videoBrowseRequest;
+let renderedVideoFolderMarkup;
+let renderedSavedVideoMarkup;
+let savedVideos = [];
+let videoLibraryStarted = false;
+let videoLibraryRevision = 0;
+let videoPlaybackRequest = 0;
+let musicPanelBeforeVideos;
 const serverPlaylistMirrors = new Map();
 const activeMirrorOperations = new Set();
 let navidromePlaylistSyncSource;
@@ -2395,7 +2405,8 @@ function render() {
   const focusedAlbumArtist = focused?.dataset.albumArtist;
   const focusedGroupCard = ['albums', 'artists'].includes(route) && focused?.matches('#content button[data-action="group"]')
     ? focused.dataset.id : undefined;
-  const focusedSourceControl = route === 'sources' && !dialog.open && focused?.matches('#content .source-grid button[data-action], #content [data-action="retry-source-registry"]')
+  const managingSources = route === 'sources' || route === 'sources/video';
+  const focusedSourceControl = managingSources && !dialog.open && focused?.matches('#content .source-grid button[data-action], #content [data-action="retry-source-registry"]')
     ? focused.dataset : undefined;
   if (usesLocalAlbumTags()) loadMissingAlbumTags();
   $('#scroll-top').hidden = !folderViewIsOpen() && !catalogViewIsOpen();
@@ -2416,7 +2427,7 @@ function render() {
         esc(label + ' · ' + mirror.sourceName) + '">' + icon('cloud-download') + esc(mirror.name) + '</button>';
     }).join('');
   for (const nav of $$('[data-nav]', $('.sidebar'))) {
-    const active = nav.dataset.nav === route || (route.startsWith('source/') && nav.dataset.nav === 'sources') ||
+    const active = nav.dataset.nav === route || (nav.dataset.nav === 'sources' && (managingSources || route.startsWith('source/'))) ||
       (route.startsWith('album/') && nav.dataset.nav === 'albums') || (route.startsWith('artist/') && nav.dataset.nav === 'artists') ||
       (route.startsWith('genre/') && nav.dataset.nav === 'genres');
     if (active) nav.setAttribute('aria-current', 'page');
@@ -2424,8 +2435,9 @@ function render() {
   }
   $('#source-indicator').classList.toggle('is-connected', cloudProviderIds.some(id => cloudStatus[id].connected) || sources.length > 0);
   if (route === 'home') content.innerHTML = home();
+  else if (route === 'videos') renderVideos();
   else if (route === 'timeline') content.innerHTML = playbackTimeline();
-  else if (route === 'sources') content.innerHTML = renderSources();
+  else if (managingSources) content.innerHTML = renderSources();
   else if (route.startsWith('source/')) content.innerHTML = renderCloud();
   else if (route.startsWith('server-playlist/')) content.innerHTML = renderServerPlaylistMirror(serverPlaylistMirrors.get(route.slice('server-playlist/'.length)));
   else if (route === 'settings') content.innerHTML = renderSettings();
@@ -2611,16 +2623,25 @@ function go(value) {
 function readRoute() {
   let hash = 'home';
   try { hash = decodeURIComponent(location.hash.slice(1) || 'home'); } catch { /* invalid hash */ }
-  const valid = ['home','songs','albums','artists','genres','favorites','history','timeline','frequent','offline','settings','sources','search'].includes(hash) ||
+  const valid = ['home','songs','albums','artists','genres','videos','favorites','history','timeline','frequent','offline','settings','sources','sources/video','search'].includes(hash) ||
     /^(album|artist|genre|playlist|source|local-folder|server-playlist)\/.+/.test(hash);
   const nextRoute = valid ? hash : 'home';
   if (route !== nextRoute) {
+    if (route === 'videos') {
+      closeCloudVideo();
+      showPanel(musicPanelBeforeVideos);
+      musicPanelBeforeVideos = undefined;
+    } else if (nextRoute === 'videos') {
+      musicPanelBeforeVideos = panelOpen;
+      showPanel(false);
+    }
     stopCustomArtwork();
     playlistOrdering = false;
     playlistQuery = '';
     resetSelection();
   }
   route = nextRoute;
+  document.body.toggleAttribute('data-videos', route === 'videos');
   if (route !== 'search') {
     query = '';
     search.value = '';
@@ -2800,6 +2821,7 @@ function sourceLibraryCard(id, name, card) {
     directModeButton(id) + sourceFilenameButton(id) + cloudPlaylistBackupButton(id) + '</article>';
 }
 function renderSources() {
+  const forVideo = route === 'sources/video';
   const connection = connected => connected ? t('已连接', 'Connected') : t('未连接', 'Not connected');
   const savedSources = new Set(state.tracks.map(librarySourceId));
   const hasIndex = id => savedSources.has(id) || Object.hasOwn(state.scanSnapshots, id);
@@ -2825,17 +2847,18 @@ function renderSources() {
     : t('暂时无法读取媒体连接，请重试。', 'Media connections are temporarily unavailable. Try again.');
   const registryStatus = sourceRegistryError ? '<div class="dialog-message" role="status" data-source-registry-error>' + esc(registryMessage) +
     '<div class="actions">' + btn(t('重试媒体连接', 'Retry media connections'), 'refresh-cw', 'retry-source-registry') + '</div></div>' : '';
-  return head(t('音乐来源', 'Music Sources'), t('播放网盘、媒体服务器和这台设备上的歌曲。', 'Play songs from cloud drives, media servers, and this device.')) + registryStatus +
+  const back = forVideo ? btn(t('返回网盘视频', 'Back to Cloud Videos'), 'arrow-left', 'back-to-videos') : '';
+  return head(t('媒体来源', 'Media Sources'), t('网盘连接由音乐和视频共用。', 'Music and video share your cloud drive connections.'), back) + registryStatus +
     '<div class="source-grid">' +
-    driveCard('baidu', t('浏览文件夹，直接播放网盘中的音频。', 'Browse folders and play audio from your drive.'), 'cloud', 'baidu-source') +
+    driveCard('baidu', t('浏览网盘文件夹。', 'Browse cloud folders.'), 'cloud', 'baidu-source') +
     cloudProviderIds.filter(id => id !== 'baidu').map(id => driveCard(id,
-      t('播放云端文件夹中的音频。', 'Play audio from cloud folders.'), 'cloud-download', 'oauth-source')).join('') +
+      t('浏览网盘文件夹。', 'Browse cloud folders.'), 'cloud-download', 'oauth-source')).join('') +
     (showLocalEntry ?
       (locals.length || state.settings.hiddenLibrarySources.has('local') ? sourceLibraryCard('local', localName, localCard) : localCard) +
       sourceCard(t('本地文件夹', 'Local Folder'), t('选择目录', 'Choose a folder'),
         t('一次导入所选目录及其子目录。', 'Import the chosen folder and its subfolders.'), 'folder-tree', 'import-folder') : '') +
     sources.map(source => sourceLibraryCard(source.id, source.name, sourceCard(source.name, providerLabel(source.type),
-      t('浏览目录与歌曲。', 'Browse folders and songs.'), 'server', 'open-cloud', key(source.id)))).join('') +
+      t('浏览目录与媒体文件。', 'Browse folders and media files.'), 'server', 'open-cloud', key(source.id)))).join('') +
     disconnectedHiddenCards.join('') +
     sourceCard(t('添加媒体服务器', 'Add Media Server'), 'SMB · WebDAV · Kodi · Plex · Jellyfin · Emby · Subsonic',
       t('连接你的自建媒体库。', 'Connect to a self-hosted music library.'), 'plus', 'add-source') + '</div>';
@@ -2899,8 +2922,297 @@ function cloudTracks(items, source, folderName, parseFilename = sourceFilenamePa
   });
 }
 function cloudTrackItem(item) {
-  return !item.folder && (isAudioName(item.fileName || item.name) || item.title) && item.streamUrl;
+  return !item.folder && !item.videoUrl && (isAudioName(item.fileName || item.name) || item.title) && item.streamUrl;
 }
+
+function videoSources() {
+  return cloudSources().filter(source => cloudProviderIds.includes(source.id)
+    ? cloudStatus[source.id].connected : ['webdav', 'smb'].includes(source.type));
+}
+
+function videoSourceLabel(source) {
+  return cloudProviderIds.includes(source.id) ? providerLabel(source.id) : source.name;
+}
+
+function openConnectedSource(id) {
+  if (route === 'sources/video' && videoSources().some(source => source.id === id)) {
+    go('videos');
+    return openVideoFolder(id);
+  }
+  return openCloud(id);
+}
+
+async function openVideoFolder(id, trail = [{ path: '/', name: '' }]) {
+  if (!videoSources().some(source => source.id === id)) return;
+  if (videoBrowse?.id !== id) closeCloudVideo();
+  videoBrowseRequest?.abort();
+  const request = new AbortController();
+  videoBrowseRequest = request;
+  const view = { id, trail, items: [], loading: true };
+  videoBrowse = view;
+  if (route === 'videos') renderVideos();
+  try {
+    const result = await readCloudFolder(id, trail.at(-1).path, request.signal, trail);
+    view.items = Array.isArray(result.items) ? result.items : [];
+  } catch (error) {
+    view.error = error;
+  } finally {
+    if (videoBrowse === view) {
+      view.loading = false;
+      videoBrowseRequest = undefined;
+      if (route === 'videos') renderVideos();
+    }
+  }
+}
+
+function videoItemUrl(item, sourceId) {
+  if (!item || item.folder || typeof item.videoUrl !== 'string' || !item.videoUrl.startsWith(sourceEndpoint(sourceId, 'stream') + '?')) return '';
+  return item.videoUrl;
+}
+
+async function refreshVideoLibrary() {
+  const revision = ++videoLibraryRevision;
+  try {
+    const entries = await listVideoEntries();
+    if (revision !== videoLibraryRevision) return;
+    savedVideos = entries;
+    if (route === 'videos') renderVideos();
+  } catch (error) {
+    if (route === 'videos') announce(displayError(error, t('无法读取视频列表。', 'Could not read the video list.')));
+  }
+}
+
+function savedVideoMarkup() {
+  if (!savedVideos.length) return '';
+  return '<h2 class="video-section-heading">' + t('我的视频', 'My Videos') + '</h2><ul class="video-files">' +
+    savedVideos.map(item => '<li><button type="button" class="folder-row" data-action="play-saved-video" ' + key(item.id) + '>' +
+      icon('play') + '<span>' + esc(item.name) + '</span></button>' +
+      tool(t('从列表移除 {name}', 'Remove {name} from the list', { name: item.name }), 'trash-2', 'remove-saved-video', key(item.id)) + '</li>').join('') + '</ul>';
+}
+
+async function importVideos(files) {
+  try {
+    for (const file of files) {
+      if (file.type.startsWith('video/') || /\.(?:mp4|m4v|mov|webm|ogv|mkv|avi|mpeg|mpg)$/i.test(file.name)) {
+        await saveVideoEntry({ id: createUuid(), name: file.name, file });
+      }
+    }
+  } catch (error) {
+    announce(displayError(error, t('无法添加视频。', 'Could not add the video.')));
+  }
+  await refreshVideoLibrary();
+}
+
+async function saveCloudVideo(index) {
+  const item = videoBrowse?.items[index];
+  const sourceId = videoBrowse?.id;
+  const videoUrl = videoItemUrl(item, sourceId);
+  if (!videoUrl) return;
+  try {
+    await saveVideoEntry({ id: 'cloud:' + videoUrl, name: item.name, sourceId, videoUrl });
+    await refreshVideoLibrary();
+  } catch (error) {
+    announce(displayError(error, t('无法添加视频。', 'Could not add the video.')));
+  }
+}
+
+async function playSavedVideo(id) {
+  const entry = savedVideos.find(item => item.id === id);
+  if (!entry) return;
+  if (entry.sourceId) {
+    const src = videoSources().some(source => source.id === entry.sourceId) && videoItemUrl(entry, entry.sourceId);
+    if (src) showCloudVideo(entry.name, src, id);
+    else announce(t('请先重新连接此视频的媒体来源。', 'Reconnect this video’s media source first.'));
+    return;
+  }
+  const request = ++videoPlaybackRequest;
+  try {
+    const file = await readVideoFile(id);
+    if (request === videoPlaybackRequest && route === 'videos' && file) showCloudVideo(entry.name, URL.createObjectURL(file), id);
+  } catch (error) {
+    announce(displayError(error, t('无法读取视频文件。', 'Could not read the video file.')));
+  }
+}
+
+async function removeSavedVideo(id) {
+  try {
+    await removeVideoEntry(id);
+    if (activeCloudVideo()?.dataset.savedId === id) closeCloudVideo();
+    await refreshVideoLibrary();
+  } catch (error) {
+    announce(displayError(error, t('无法移除视频。', 'Could not remove the video.')));
+  }
+}
+
+async function forgetVideoSource(id) {
+  if (videoBrowse?.id === id) {
+    videoBrowseRequest?.abort();
+    videoBrowseRequest = undefined;
+    videoBrowse = undefined;
+    closeCloudVideo();
+  }
+  try {
+    await removeSourceVideos(id);
+    await refreshVideoLibrary();
+  } catch (error) {
+    announce(displayError(error, t('无法更新视频列表。', 'Could not update the video list.')));
+  }
+}
+
+function videoFolderMarkup() {
+  const available = videoSources();
+  const view = videoBrowse;
+  const source = available.find(item => item.id === view?.id);
+  if (!available.length) {
+    if (!sourcesLoaded && !sourceRegistryError) return '<p class="hint" role="status">' + t('正在加载来源…', 'Loading sources…') + '</p>';
+    return empty('film', t('连接网盘后即可浏览视频', 'Connect a cloud drive to browse videos'));
+  }
+  if (!source) return '<section aria-labelledby="video-sources-heading"><h2 class="video-section-heading" id="video-sources-heading">' +
+    t('选择视频来源', 'Choose a Video Source') + '</h2><div class="source-grid">' +
+    available.map(item => '<button type="button" class="source-card" data-action="open-video-source" ' + key(item.id) + '>' +
+      icon('folder-open') + '<strong>' + esc(videoSourceLabel(item)) + '</strong>' +
+      (cloudProviderIds.includes(item.id) ? '' : '<small class="small-stat">' + esc(providerLabel(item.type)) + '</small>') + '</button>'
+    ).join('') + '</div></section>';
+  const sourcePicker = '<label class="dialog-field video-source-picker">' + t('视频来源', 'Video Source') +
+    '<select id="video-source"><option value="">' + t('全部视频来源', 'All Video Sources') + '</option>' +
+    available.map(item => '<option value="' + esc(item.id) + '"' + (item.id === source?.id ? ' selected' : '') + '>' +
+      esc(videoSourceLabel(item)) + '</option>').join('') + '</select></label>';
+  const crumbs = '<div class="breadcrumbs">' + view.trail.map((entry, index) =>
+    btn(index ? entry.name : t('根目录', 'Root'), index ? null : 'folder-open', 'video-crumb', 'data-index="' + index + '"')).join(icon('chevron-right')) + '</div>';
+  const controls = '<div class="video-folder-controls">' + sourcePicker + crumbs +
+    btn(t('刷新目录', 'Refresh Folder'), 'refresh-cw', 'reload-video-folder') + '</div>';
+  if (view.loading) return controls + '<p class="hint" role="status">' + t('正在读取目录…', 'Loading folder…') + '</p>';
+  if (view.error) return controls + '<p class="hint" role="status">' +
+    esc(displayError(view.error, t('无法读取此目录。', 'Could not load this folder.'))) + '</p>';
+  const rows = view.items.flatMap((item, index) => {
+    if (!item || typeof item.name !== 'string' || (!item.folder && !videoItemUrl(item, source.id))) return [];
+    return [{ item, index }];
+  });
+  rows.sort((a, b) => a.item.name.localeCompare(b.item.name, getLanguage(), { numeric: true }));
+  if (!rows.length) return controls + empty('film', t('这个目录没有文件夹或视频', 'No folders or videos in this folder'));
+  const group = (folders, title, action, glyph) => {
+    const entries = rows.filter(({ item }) => Boolean(item.folder) === folders);
+    if (!entries.length) return '';
+    return '<section class="video-group"><h2 class="video-section-heading">' + title + '</h2><ul class="video-files">' +
+      entries.map(({ item, index }) => '<li><button type="button" class="folder-row" data-action="' + action +
+      '" data-index="' + index + '">' + icon(glyph) + '<span>' + esc(item.name) + '</span></button>' +
+      (folders ? '' : tool(t('添加 {name} 到视频列表', 'Add {name} to the video list', { name: item.name }), 'plus', 'save-cloud-video',
+        'data-index="' + index + '"' + (savedVideos.some(saved => saved.id === 'cloud:' + item.videoUrl) ? ' disabled' : ''))) + '</li>').join('') + '</ul></section>';
+  };
+  return controls + group(true, t('文件夹', 'Folders'), 'browse-video-folder', 'folder') +
+    group(false, t('视频文件', 'Video Files'), 'play-cloud-video', 'play');
+}
+
+function renderVideos() {
+  let folder = $('#video-folder', content);
+  if (!folder) {
+    const actions = btn(t('添加视频', 'Add Videos'), 'plus', 'import-videos', '', true) +
+      btn(t('管理媒体来源', 'Manage Media Sources'), 'cloud', 'open-sources');
+    content.innerHTML = head(t('视频', 'Videos'), '', actions) +
+      '<section id="cloud-video-panel" hidden></section><section id="saved-videos" hidden></section><div id="video-folder"></div>';
+    folder = $('#video-folder', content);
+    renderedVideoFolderMarkup = undefined;
+    renderedSavedVideoMarkup = undefined;
+  }
+  if (!videoLibraryStarted) {
+    videoLibraryStarted = true;
+    void refreshVideoLibrary();
+  }
+  const saved = $('#saved-videos', content);
+  const savedMarkup = savedVideoMarkup();
+  if (renderedSavedVideoMarkup !== savedMarkup) {
+    saved.innerHTML = savedMarkup;
+    saved.hidden = !savedMarkup;
+    renderedSavedVideoMarkup = savedMarkup;
+  }
+  const markup = videoFolderMarkup();
+  if (renderedVideoFolderMarkup === markup) return;
+  const focused = folder.contains(document.activeElement) && document.activeElement.id === 'video-source';
+  folder.innerHTML = markup;
+  renderedVideoFolderMarkup = markup;
+  if (focused) $('#video-source', folder)?.focus({ preventScroll: true });
+}
+
+function activeCloudVideo() {
+  return $('#cloud-video-panel video', content);
+}
+
+function syncVideoMediaSession(video) {
+  const session = navigator.mediaSession;
+  if (!session || activeCloudVideo() !== video) return;
+  session.playbackState = video.paused ? 'paused' : 'playing';
+  try {
+    const duration = video.duration;
+    if (Number.isFinite(duration) && duration > 0 && video.playbackRate > 0) {
+      session.setPositionState({ duration, position: Math.max(0, Math.min(duration, video.currentTime)), playbackRate: video.playbackRate });
+    } else session.setPositionState();
+  } catch { /* Browser support varies. */ }
+}
+
+function seekVideo(video, position) {
+  if (Number.isFinite(position) && Number.isFinite(video.duration) && video.duration > 0) {
+    video.currentTime = Math.max(0, Math.min(video.duration, position));
+  }
+}
+
+function closeCloudVideo() {
+  videoPlaybackRequest++;
+  const panel = $('#cloud-video-panel', content);
+  const video = panel?.querySelector('video');
+  if (!video) return;
+  const src = video.src;
+  video.pause();
+  video.removeAttribute('src');
+  video.load();
+  panel.replaceChildren();
+  panel.hidden = true;
+  if (src.startsWith('blob:')) URL.revokeObjectURL(src);
+  if (navigator.mediaSession) {
+    navigator.mediaSession.metadata = null;
+    try { navigator.mediaSession.setPositionState(); } catch { /* Browser support varies. */ }
+    mediaId = undefined;
+    syncPlayer(player.getState());
+  }
+}
+
+function playCloudVideo(index) {
+  const item = videoBrowse?.items[index];
+  const src = videoItemUrl(item, videoBrowse?.id);
+  if (src) showCloudVideo(item.name, src);
+}
+
+function showCloudVideo(name, src, savedId) {
+  const panel = $('#cloud-video-panel', content);
+  if (!panel) return;
+  closeCloudVideo();
+  panel.innerHTML = '<div class="section-head"><h2>' + esc(name) + '</h2>' +
+    tool(t('关闭视频', 'Close Video'), 'x', 'close-cloud-video') +
+    '</div><video controls playsinline preload="metadata" aria-label="' + esc(name) + '"></video><p class="hint" role="status" hidden></p>';
+  panel.hidden = false;
+  const video = $('video', panel);
+  if (savedId) video.dataset.savedId = savedId;
+  if (navigator.mediaSession && window.MediaMetadata) navigator.mediaSession.metadata = new MediaMetadata({ title: name });
+  for (const event of ['loadedmetadata', 'durationchange', 'play', 'pause', 'ended', 'timeupdate', 'seeked', 'ratechange']) {
+    video.addEventListener(event, () => syncVideoMediaSession(video));
+  }
+  const status = $('[role="status"]', panel);
+  video.addEventListener('playing', () => {
+    if (video.paused || !video.isConnected) return;
+    player.pause();
+    if (localCast) void controlLocalCast('pause');
+  });
+  video.addEventListener('error', () => {
+    if (!video.isConnected || !video.hasAttribute('src')) return;
+    status.textContent = t('无法播放此视频。请检查文件或媒体来源，或试试 H.264 编码的 MP4 文件。',
+      'Could not play this video. Check the file or media source, or try an H.264 MP4 file.');
+    status.hidden = false;
+  });
+  video.src = src;
+  syncVideoMediaSession(video);
+  panel.scrollIntoView({ block: 'nearest' });
+  void video.play().catch(() => {});
+}
+
 function serverPlaylistContexts(id, tracks, entries, revision) {
   if (!state.settings.rememberPlaylistPosition) return;
   return playlistContexts('server-playlist/' + id,
@@ -2953,8 +3265,8 @@ async function openCloud(id, navigate = true, trail = [{ name: '根目录', path
 function renderCloud() {
   const source = cloudSources().find(entry => entry.id === route.slice(7));
   const view = cloud;
-  if (!source || !view) return head(t('音乐来源', 'Music Sources')) + empty('cloud-off', t('找不到此音乐来源', 'Music source not found'),
-    btn(t('返回音乐来源', 'Back to Music Sources'), 'cloud', 'open-sources'));
+  if (!source || !view) return head(t('媒体来源', 'Media Sources')) + empty('cloud-off', t('找不到此音乐来源', 'Music source not found'),
+    btn(t('返回媒体来源', 'Back to Media Sources'), 'cloud', 'open-sources'));
   const playlistView = view.trail[1]?.path === 'playlists' || view.serverOrder;
   const folderLabel = ({ name, path }) => path === 'playlists' ? serverPlaylistsLabel() : name;
   const name = playlistView ? folderLabel(view.trail.at(-1)) : cloudProviderIds.includes(source.id) ? providerLabel(source.id) : source.name;
@@ -3030,7 +3342,7 @@ function renderServerPlaylistMirror(mirror) {
   const busy = mirrorOperationBusy(mirror.id);
   const actions = (mirror.tracks.length ? btn(t('播放歌单', 'Play Playlist'), 'play', 'play-view', '', true) + playlistLocationMarkup() : '') +
     (connected ? btn(t('从服务器刷新镜像', 'Refresh Mirror from Server'), 'refresh-cw', 'refresh-playlist-mirror', key(mirror.id) + (busy ? ' disabled' : '')) :
-      btn(t('前往音乐来源', 'Go to Music Sources'), 'server', 'open-sources')) +
+      btn(t('前往媒体来源', 'Go to Media Sources'), 'server', 'open-sources')) +
     btn(t('移除本地镜像', 'Remove Local Mirror'), 'trash-2', 'remove-playlist-mirror', key(mirror.id) + (busy ? ' disabled' : ''));
   return head(mirror.name, label + ' · ' + mirror.sourceName + ' · ' + trackCount(mirror.tracks.length), actions) +
     (connected ? '' : '<p class="hint">' + esc(t('重新连接媒体服务器即可刷新镜像和播放未下载的歌曲。',
@@ -3434,9 +3746,9 @@ async function resetSourceScan(id) {
   });
 }
 async function baiduSource(showConnection = false, result) {
-  try { baidu = await api('/api/baidu/status'); }
+  try { baidu = cloudStatus.baidu = await api('/api/baidu/status'); }
   catch (error) { return announce(displayError(error, t('无法读取百度网盘的连接状态。', 'Could not check the Baidu Netdisk connection.'))); }
-  if (baidu.connected && !showConnection) return openCloud('baidu');
+  if (baidu.connected && !showConnection) return openConnectedSource('baidu');
   const { redirectUri, codeAvailable, deviceAvailable } = baidu;
   const callback = safeBaiduCallback(redirectUri);
   const callbackOnThisOrigin = callback?.origin === location.origin;
@@ -3452,7 +3764,7 @@ async function baiduSource(showConnection = false, result) {
     t('百度拒绝了回调地址（redirect_uri_mismatch）。请在应用的安全设置中核对已登记的完整回调地址。修改可能需要一小时生效。',
       'Baidu rejected the callback URL (redirect_uri_mismatch). Check the full URL in the app’s security settings. Changes may take an hour to apply.') + '</p>' : '';
   openDialog(t('连接百度网盘', 'Connect Baidu Netdisk'), callbackNotice + '<p class="dialog-message">' + (baidu.configured ?
-    (codeAvailable || callback ? t('前往百度登录并授权 Groovebox 读取你的网盘音频。', 'Sign in with Baidu and allow Groovebox to read your audio files.') :
+    (codeAvailable || callback ? t('前往百度登录并授权 Groovebox 读取你的网盘媒体文件。', 'Sign in with Baidu and allow Groovebox to read your media files.') :
       t('请从运行 Groovebox 的电脑打开播放器使用授权码，或由管理员配置公开 HTTPS 回调地址。',
         'Open the player on the computer running Groovebox to use an authorization code, or ask your administrator to configure a public HTTPS callback URL.')) :
     t('首次连接需要百度开放平台应用。你可以在此页填写应用凭据（BAIDU_CLIENT_ID 和 BAIDU_CLIENT_SECRET）。',
@@ -3595,7 +3907,7 @@ async function finishBaiduAuthorization(panel) {
   const stillOpen = dialog.open && dialog.contains(panel);
   if (stillOpen) dialog.close();
   await refreshSources();
-  if (stillOpen && !dialog.open) await openCloud('baidu');
+  if (stillOpen && !dialog.open) await openConnectedSource('baidu');
 }
 async function completeBaiduCode(form, data) {
   const state = form.dataset.state;
@@ -3619,14 +3931,14 @@ async function oauthSource(id) {
   if (!cloudProviderIds.includes(id)) return;
   try { cloudStatus[id] = await api(sourceEndpoint(id, 'status')); }
   catch (error) { return announce(displayError(error, t('无法读取网盘连接状态。', 'Could not check the cloud drive connection.'))); }
-  if (cloudStatus[id].connected) return openCloud(id);
+  if (cloudStatus[id].connected) return openConnectedSource(id);
   const name = providerLabel(id);
   const prefix = id.toUpperCase();
   const issuer = ({ gdrive: 'Google', onedrive: 'Microsoft' })[id] || name;
   const developerPage = ({ gdrive: 'https://console.cloud.google.com/apis/credentials', onedrive: 'https://entra.microsoft.com/', dropbox: 'https://www.dropbox.com/developers/apps', box: 'https://app.box.com/developers/console', pcloud: 'https://docs.pcloud.com/', aliyundrive: 'https://www.alipan.com/developer', drive123: 'https://123yunpan.yuque.com/org-wiki-123yunpan-muaork/cr6ced/kf05anzt1r0qnudd', drive115: 'https://www.yuque.com/115yun/open', guangya: 'https://github.com/guangyapan/agent-skills' })[id];
   const secret = id === 'guangya' ? '' : prefix + '_CLIENT_SECRET';
   openDialog(t('连接 {name}', 'Connect {name}', { name }), cloudStatus[id].configured ?
-    '<p class="dialog-message">' + t('前往 {issuer} 登录并授权读取云端音频。', 'Sign in with {issuer} and authorize access to your cloud audio.', { issuer }) +
+    '<p class="dialog-message">' + t('前往 {issuer} 登录并授权读取云端媒体文件。', 'Sign in with {issuer} and authorize access to your cloud media files.', { issuer }) +
     (id === 'drive123' ? t(' 123 云盘的固定授权包含文件写入权限；播放器仅调用读取接口。',
       ' The standard 123 Cloud Drive grant includes permission to write files. The player only reads files.') : '') +
     '</p><div class="actions">' +
@@ -3635,6 +3947,24 @@ async function oauthSource(id) {
       'The server has no {issuer} OAuth app configured. Set {prefix}_CLIENT_ID{secret} and {prefix}_REDIRECT_URI in .env, then restart the server.',
       { issuer, prefix, secret: secret ? t('{key}、', ', {key},', { key: secret }) : '' }) + '</p>' +
     '<a href="' + developerPage + '" rel="noreferrer" target="_blank" class="simple-link">' + t('查看开发者凭据', 'View Developer Credentials') + '</a>');
+}
+const videoAuthorizationSourceKey = 'groovebox.video-authorization-source';
+function startSourceAuthorization(id) {
+  if (!cloudProviderIds.includes(id)) return;
+  try {
+    if (route === 'sources/video') sessionStorage.setItem(videoAuthorizationSourceKey, id);
+    else sessionStorage.removeItem(videoAuthorizationSourceKey);
+  } catch { /* The connection can still complete if tab storage is unavailable. */ }
+  location.assign(sourceEndpoint(id, 'connect'));
+}
+function sourceAuthorizationReturnRoute(id) {
+  try {
+    if (sessionStorage.getItem(videoAuthorizationSourceKey) === id) {
+      sessionStorage.removeItem(videoAuthorizationSourceKey);
+      return 'sources/video';
+    }
+  } catch { /* Use the shared source page if tab storage is unavailable. */ }
+  return 'sources';
 }
 function addSource() {
   const choices = Object.keys(providerNames).filter(type => !cloudProviderIds.includes(type)).map(type =>
@@ -5880,7 +6210,7 @@ function syncPlayer(snapshot) {
       delete area.dataset.restoredLine;
     }
   }
-  if ('mediaSession' in navigator) {
+  if ('mediaSession' in navigator && !activeCloudVideo()) {
     navigator.mediaSession.playbackState = playing ? 'playing' : track ? 'paused' : 'none';
     if (mediaId !== track?.id) {
       mediaId = track?.id;
@@ -8252,8 +8582,24 @@ const actions = {
   menu: () => document.body.classList.toggle('menu-open'),
   back: () => history.back(),
   forward: () => history.forward(),
-  'open-sources': () => go('sources'),
+  'open-sources': () => go(route === 'videos' ? 'sources/video' : 'sources'),
+  'back-to-videos': () => go('videos'),
   'play-library': () => playList(library()),
+  'open-video-source': target => void openVideoFolder(target.dataset.id),
+  'reload-video-folder': () => { if (videoBrowse) void openVideoFolder(videoBrowse.id, videoBrowse.trail); },
+  'video-crumb': (target, index) => {
+    if (videoBrowse?.trail[index]) void openVideoFolder(videoBrowse.id, videoBrowse.trail.slice(0, index + 1));
+  },
+  'browse-video-folder': (target, index) => {
+    const item = videoBrowse?.items[index];
+    if (item?.folder && typeof item.path === 'string') void openVideoFolder(videoBrowse.id, [...videoBrowse.trail, item]);
+  },
+  'play-cloud-video': (target, index) => playCloudVideo(index),
+  'import-videos': () => $('#import-video-files').click(),
+  'save-cloud-video': (target, index) => void saveCloudVideo(index),
+  'play-saved-video': target => void playSavedVideo(target.dataset.id),
+  'remove-saved-video': target => void removeSavedVideo(target.dataset.id),
+  'close-cloud-video': closeCloudVideo,
   'play-chinese-music': target => playChineseMusic(target.dataset.id),
   'retry-chinese-music': () => loadChineseMusic(chineseMusicSearch.query),
   'show-mandopop': () => selectAudiusGenre(mandopopChart),
@@ -8496,12 +8842,12 @@ const actions = {
   'close-dialog': () => dialog.close(),
   'baidu-source': () => void baiduSource(),
   'baidu-configure': () => void baiduSettings(),
-  'baidu-authorize': () => { location.href = '/api/baidu/connect'; },
+  'baidu-authorize': () => startSourceAuthorization('baidu'),
   'baidu-code': () => void baiduCodeDialog(),
   'baidu-device': () => void baiduDeviceDialog(),
   'oauth-source': target => void oauthSource(target.dataset.id),
-  'oauth-authorize': target => { if (cloudProviderIds.includes(target.dataset.id)) location.href = sourceEndpoint(target.dataset.id, 'connect'); },
-  'open-cloud': target => void openCloud(target.dataset.id),
+  'oauth-authorize': target => startSourceAuthorization(target.dataset.id),
+  'open-cloud': target => void openConnectedSource(target.dataset.id),
   'open-indexed-folder': target => {
     const source = target.dataset.source;
     if (!sourceVisibleInCatalog(source)) return;
@@ -8557,6 +8903,7 @@ const actions = {
     dialog.close();
     void api(sourceEndpoint(id, 'disconnect'), { method: 'POST' }).then(async result => {
       cloudStatus[id] = result; baidu = cloudStatus.baidu; cloud = null; go('sources');
+      await forgetVideoSource(id);
       await resetSourceScan(id);
     }).catch(error => announce(error instanceof CloudCatalogError ? catalogErrorMessage(error) :
       displayError(error, t('无法断开网盘。', 'Could not disconnect the cloud drive.'))));
@@ -8570,6 +8917,7 @@ const actions = {
     void api('/api/sources/' + encodeURIComponent(id), { method: 'DELETE' }).then(async () => {
       invalidateRemoteArtistImages(id);
       sources = sources.filter(item => item.id !== id); navidromeHomeAlbums.delete(id); cloud = null; go('sources');
+      await forgetVideoSource(id);
       await resetSourceScan(id);
     }).catch(error => announce(error instanceof CloudCatalogError ? catalogErrorMessage(error) :
       displayError(error, t('无法断开媒体服务器。', 'Could not disconnect the media server.'))));
@@ -8776,7 +9124,8 @@ document.addEventListener('click', event => {
   if (!button) return;
   if (button.dataset.nav) {
     document.body.classList.remove('menu-open');
-    go(button.dataset.nav);
+    if (button.dataset.nav === 'sources') actions['open-sources']();
+    else go(button.dataset.nav);
   } else {
     const handler = actions[button.dataset.action];
     handler?.(button, Number(button.dataset.index), event);
@@ -8884,7 +9233,7 @@ dialog.addEventListener('submit', async event => {
       sources.push(source);
       schedulePlaylistSync(0);
       if (dialog.open && dialog.contains(form)) dialog.close();
-      openCloud(source.id);
+      void openConnectedSource(source.id);
     } catch (error) { status.textContent = displayError(error, t('无法连接媒体服务器。', 'Could not connect to the media server.')); }
     finally { submit.disabled = false; }
   }
@@ -8938,6 +9287,11 @@ $('#import-m3u-file').addEventListener('change', event => {
   event.target.value = '';
   if (file) void importM3uPlaylist(file);
 });
+$('#import-video-files').addEventListener('change', event => {
+  const files = Array.from(event.target.files || []);
+  event.target.value = '';
+  if (files.length) void importVideos(files);
+});
 $('#restore-file').addEventListener('change', event => {
   if (event.target.files[0]) void restoreBackup(event.target.files[0]);
   event.target.value = '';
@@ -8987,6 +9341,17 @@ content.addEventListener('submit', event => {
 });
 content.addEventListener('change', event => {
   const input = event.target;
+  if (input.id === 'video-source') {
+    if (input.value) void openVideoFolder(input.value);
+    else {
+      closeCloudVideo();
+      videoBrowseRequest?.abort();
+      videoBrowseRequest = undefined;
+      videoBrowse = undefined;
+      renderVideos();
+    }
+    return;
+  }
   if (input.id === 'audius-genre') {
     selectAudiusGenre(input.value);
     return;
@@ -9237,7 +9602,7 @@ document.addEventListener('keydown', event => {
     else if (document.body.classList.contains('menu-open')) document.body.classList.remove('menu-open');
     else if (innerWidth <= 1000) showPanel(false);
   }
-  if (dialog.open || event.target.closest?.('input,textarea,select,button,a,[contenteditable],.queue-list')) return;
+  if (route === 'videos' || dialog.open || event.target.closest?.('input,textarea,select,button,a,video,[contenteditable],.queue-list')) return;
   const binding = shortcutFromEvent(event);
   if (!binding) return;
   const action = shortcutActions.find(action => shortcutLabel(state.settings.shortcuts[action]) === shortcutLabel(binding));
@@ -9247,16 +9612,29 @@ document.addEventListener('keydown', event => {
   runKeyboardShortcut(action);
 });
 if ('mediaSession' in navigator) {
+  const seekCurrentMedia = (offset, fromStart = false) => {
+    const video = activeCloudVideo();
+    if (video) seekVideo(video, (fromStart ? 0 : video.currentTime) + offset);
+    else player.seek((fromStart ? 0 : player.getState().currentTime) + offset);
+  };
   for (const [action, handler] of Object.entries({
-    play: () => void player.play(), pause: () => audio.pause(), nexttrack: actions.next, previoustrack: actions.previous,
-    seekbackward: ({ seekOffset = 10 }) => player.seek(player.getState().currentTime - seekOffset),
-    seekforward: ({ seekOffset = 10 }) => player.seek(player.getState().currentTime + seekOffset),
-    seekto: ({ seekTime }) => player.seek(seekTime),
+    play: () => {
+      const video = activeCloudVideo();
+      if (video) void video.play().catch(() => {});
+      else void player.play();
+    },
+    pause: () => (activeCloudVideo() || audio).pause(),
+    nexttrack: () => { if (!activeCloudVideo()) actions.next(); },
+    previoustrack: () => { if (!activeCloudVideo()) actions.previous(); },
+    seekbackward: ({ seekOffset = 10 }) => seekCurrentMedia(-seekOffset),
+    seekforward: ({ seekOffset = 10 }) => seekCurrentMedia(seekOffset),
+    seekto: ({ seekTime }) => seekCurrentMedia(seekTime, true),
   })) {
     try { navigator.mediaSession.setActionHandler(action, handler); } catch { /* browser support varies */ }
   }
 }
 for (const event of ['playing', 'pause', 'ended', 'emptied']) audio.addEventListener(event, updateScreenLock);
+audio.addEventListener('playing', () => { if (!audio.paused) $('#cloud-video-panel video', content)?.pause(); });
 audio.addEventListener('timeupdate', checkSleepTimer);
 for (const event of ['loadstart', 'loadedmetadata', 'emptied', 'playing']) audio.addEventListener(event, updateOpusOutputGain);
 audio.addEventListener('loadstart', () => { if (eqNodes) applyEqualizer(); });
@@ -9315,7 +9693,8 @@ const oauthResult = params.get(oauthId);
 const cloudBackupResult = cloudBackupOAuth.has(oauthId) && ['backup-connected', 'backup-denied', 'backup-error'].includes(oauthResult);
 const plexAuthorized = params.get('plex') === 'authorized';
 if (oauthResult) {
-  history.replaceState(null, '', location.pathname + '#sources');
+  const returnRoute = cloudBackupResult ? 'sources' : sourceAuthorizationReturnRoute(oauthId);
+  history.replaceState(null, '', location.pathname + '#' + encodeURIComponent(returnRoute));
   readRoute();
   const name = providerLabel(oauthId);
   if (!cloudBackupResult && (oauthId !== 'baidu' || oauthResult !== 'redirect-mismatch')) {
@@ -9330,7 +9709,7 @@ if (plexAuthorized) {
 void refreshMetadataLyricsStatus().catch(() => {});
 void refreshCustomCoverStatus();
 void refreshSources().then(() => {
-  if (oauthResult === 'connected' && cloudStatus[oauthId].connected) void openCloud(oauthId);
+  if (oauthResult === 'connected' && cloudStatus[oauthId].connected) void openConnectedSource(oauthId);
   if (cloudBackupResult) showCloudBackupResult(oauthId, oauthResult);
   if (oauthId === 'baidu' && oauthResult === 'redirect-mismatch') void baiduSource(true, oauthResult);
   if (plexAuthorized) void choosePlexServer();

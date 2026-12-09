@@ -21,9 +21,9 @@ test('renders source setup in English and preserves a user-defined Chinese sourc
   await page.goto('/#settings');
   await page.getByLabel('界面语言').selectOption('en');
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Music Sources' }).press('Enter');
-  await expect(page.getByRole('heading', { name: 'Music Sources' })).toBeVisible();
-  await expect(page.getByRole('button', { name: /我的家用曲库 WebDAV Browse folders and songs/ })).toBeVisible();
+  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Media Sources' }).press('Enter');
+  await expect(page.getByRole('heading', { name: 'Media Sources' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /我的家用曲库 WebDAV Browse folders and media files/ })).toBeVisible();
 
   await page.getByRole('button', { name: /^Baidu Netdisk Not connected/ }).press('Enter');
   const dialog = page.getByRole('dialog');
@@ -47,6 +47,6 @@ test('renders source setup in English and preserves a user-defined Chinese sourc
 
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-  await expect(page.getByRole('heading', { name: 'Music Sources' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Media Sources' })).toBeVisible();
   await expect(page.getByRole('button', { name: /我的家用曲库/ })).toBeVisible();
 });

@@ -28,8 +28,9 @@
       <div id="playlist-nav"></div>
       <button class="add-playlist" data-action="new-playlist"><i data-icon="list-plus"></i>新建歌单</button>
       <button data-action="import-m3u"><i data-icon="upload"></i>导入 M3U 歌单</button>
-      <div class="nav-heading">音乐来源</div>
-      <button data-nav="sources"><i data-icon="cloud"></i>音乐来源<span id="source-indicator"></span></button>
+      <div class="nav-heading">媒体</div>
+      <button data-nav="videos"><i data-icon="film"></i>视频</button>
+      <button data-nav="sources"><i data-icon="cloud"></i>媒体来源<span id="source-indicator"></span></button>
     </nav>
     <div class="side-bottom"><button data-nav="settings"><i data-icon="settings-2"></i>设置</button><div class="side-foot"><span></span> GROOVEBOX WEB</div></div>
   </aside>
@@ -87,6 +88,7 @@
 </aside>
 <audio id="audio" preload="metadata"></audio>
 <input id="import-files" type="file" hidden multiple accept="audio/*,.flac,.m4a,.ape,.opus,.ogg,.aiff,.aac,.dsf,.dff,.wv,.tta,.dts,.lrc,.vtt,.yrc,.qrc,.krc">
+<input id="import-video-files" type="file" hidden multiple accept="video/*,.mp4,.m4v,.mov,.webm,.ogv,.mkv,.avi,.mpeg,.mpg">
 <input id="import-folder" type="file" hidden multiple webkitdirectory>
 <input id="import-m3u-file" type="file" hidden accept=".m3u,.m3u8,audio/x-mpegurl,application/vnd.apple.mpegurl">
 <input id="restore-file" type="file" hidden accept="application/json,.json">

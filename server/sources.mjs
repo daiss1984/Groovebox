@@ -11,6 +11,7 @@ import { normalizeArtists, normalizeGenres } from '../public/genres.js';
 import { streamBitrates, supportsStreamBitrate } from '../public/stream-bitrate.js';
 import { createSourceSessionStore, SourceSessionStoreError } from './source-session-store.mjs';
 import { readSourceIndex } from './source-session-index.mjs';
+import { isVideoType, videoType } from './video-type.mjs';
 
 const pathPrefix = '/api/sources';
 const maxSourceAddress = 8192;
@@ -249,7 +250,7 @@ function emitItems(source, records) {
       path: record.path || id,
       folder: false,
       size: record.size || 0,
-      streamUrl: route + '/stream?id=' + id,
+      ...(isVideoType(record.type) ? { videoUrl: route + '/stream?id=' + id } : { streamUrl: route + '/stream?id=' + id }),
       ...cover,
       ...release,
       ...(Number.isSafeInteger(record.modified) && Math.abs(record.modified) <= 8_640_000_000_000_000 && { modified: record.modified }),
@@ -343,11 +344,11 @@ async function listDav(fetchImpl, source, directory) {
     }
     const sidecar = !folder && lyricExtensions.has(extension) && fileName.includes('.');
     const name = sidecar && !displayName.toLowerCase().endsWith('.' + extension) ? fileName : displayName || fileName;
-    const mime = audioTypes.get(extension);
+    const mime = !folder && !sidecar ? videoType(fileName, props.getcontenttype) || audioTypes.get(extension) : undefined;
     if (!folder && !sidecar && !mime && !String(props.getcontenttype).startsWith('audio/')) continue;
     records.push({
       key: 'dav:' + pathname, name, fileName: folder ? undefined : fileName, path: pathname, folder, location,
-      stream: folder ? null : location, playlistLocation: !folder && !sidecar ? location.href : undefined,
+      stream: folder ? null : location, playlistLocation: !folder && !sidecar && !isVideoType(mime) ? location.href : undefined,
       type: mime, sidecar, size: Number(props.getcontentlength) || 0,
       modified: davModified(props.getlastmodified),
     });
@@ -356,7 +357,7 @@ async function listDav(fetchImpl, source, directory) {
     const candidates = orderedDavRasters(covers);
     const id = davRasterKey('dav-cover', candidates);
     const folderCover = { id, candidates };
-    for (const record of records) if (!record.folder && !record.sidecar) record.folderCover = folderCover;
+    for (const record of records) if (!record.folder && !record.sidecar && !isVideoType(record.type)) record.folderCover = folderCover;
   }
   return records;
 }
@@ -1788,8 +1789,9 @@ async function proxyMedia(fetchImpl, source, record, cover, req, res, bitrate) {
       throw new SourceError(upstreamRes.status === 404 ? 404 : 502, '媒体服务器未返回文件');
     }
     const contentType = upstreamRes.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
-    const fallbackType = /^audio\/[a-z\d.+-]+$/i.test(record.type || '') ? record.type : 'application/octet-stream';
-    let mime = cover ? contentType : contentType?.startsWith('audio/') ? contentType : fallbackType;
+    const video = isVideoType(record.type);
+    const fallbackType = video || /^audio\/[a-z\d.+-]+$/i.test(record.type || '') ? record.type : 'application/octet-stream';
+    let mime = cover ? contentType : !video && contentType?.startsWith('audio/') ? contentType : fallbackType;
     let inspectedCover;
     // Kodi can serve raster textures from /image without a Content-Type header.
     if (checkKodiCover && upstreamRes.status === 200 && !upstreamRes.headers.has('content-type')) {
@@ -1803,7 +1805,8 @@ async function proxyMedia(fetchImpl, source, record, cover, req, res, bitrate) {
       mime = [...safeImages].find(type => imageSignature(inspectedCover, type));
     }
     if ((cover && !safeImages.has(mime)) || (!cover && upstreamRes.status !== 416 && contentType
-      && !contentType.startsWith('audio/') && !['video/mp4', 'video/webm', 'application/octet-stream', 'binary/octet-stream', 'application/ogg'].includes(contentType))) {
+      && !contentType.startsWith('audio/') && !(video && isVideoType(contentType))
+      && !['video/mp4', 'video/webm', 'application/octet-stream', 'binary/octet-stream', 'application/ogg'].includes(contentType))) {
       if (!inspectedCover) await upstreamRes.body?.cancel();
       throw new SourceError(502, '媒体服务器返回了不受支持的文件类型');
     }

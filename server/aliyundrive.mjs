@@ -1,3 +1,4 @@
+import { fileStreamLinks, videoType } from './video-type.mjs';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { extname } from 'node:path';
 import { Readable } from 'node:stream';
@@ -100,10 +101,12 @@ function redirect(res, destination, cookies) {
   res.writeHead(303, { Location: destination, 'Set-Cookie': cookies }).end();
 }
 
-function mediaType(file) {
+function mediaType(file, includeVideo = false) {
   if (file?.type !== 'file' || file.can_download === false) return null;
   const extension = extname(String(file.name || '')).toLowerCase();
   const mime = String(file.mime_type || '').toLowerCase();
+  const video = includeVideo && videoType(file.name, mime);
+  if (video) return video;
   if (extension === '.lrc' || extension === '.vtt') return 'lyric';
   return supportedAudio.get(extension) || (/^audio\/[a-z0-9.+-]+$/.test(mime) ? mime : null);
 }
@@ -119,12 +122,12 @@ function identifier(value) {
 function publicItem(file, driveId) {
   if (!fileKey.test(file?.file_id ?? '') || typeof file.name !== 'string' || !file.name) return null;
   const folder = file.type === 'folder';
-  const type = mediaType(file);
+  const type = mediaType(file, true);
   if (!folder && !type) return null;
   const id = driveId + ':' + file.file_id;
   return {
     id, name: file.name, path: id, folder, size: Number(file.size) || 0,
-    streamUrl: type ? prefix + '/stream?id=' + encodeURIComponent(id) : null,
+    ...fileStreamLinks(type, prefix + '/stream?id=' + encodeURIComponent(id)),
   };
 }
 
@@ -344,7 +347,7 @@ export function createAliyundriveHandler({ env = process.env, request = globalTh
     res.once('close', abort);
     try {
       const info = await aliyunRequest(session, 'openFile/get', file, controller.signal);
-      const type = mediaType(info);
+      const type = mediaType(info, true);
       if (!type) throw new AliyunError(415, '此 阿里云盘文件不是可播放的音频或歌词。');
       if (type === 'lyric' && Number(info.size) > 1_000_000) throw new AliyunError(413, '阿里云盘歌词文件过大。');
 

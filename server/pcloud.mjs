@@ -1,3 +1,4 @@
+import { fileStreamLinks, videoType } from './video-type.mjs';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { posix } from 'node:path';
 import { Readable } from 'node:stream';
@@ -103,11 +104,13 @@ function fileId(value) {
   return /^(?:0|[1-9]\d{0,19})$/.test(text) && BigInt(text) <= 18446744073709551615n ? text : '';
 }
 
-function mediaType(file) {
+function mediaType(file, includeVideo = false) {
   if (!file || file.isfolder || typeof file.name !== 'string') return null;
   const ext = posix.extname(file.name).toLowerCase();
   if (ext === '.lrc' || ext === '.vtt') return 'lyrics';
   const declared = String(file.contenttype || '').toLowerCase();
+  const video = includeVideo && videoType(file.name, declared);
+  if (video) return video;
   return audioTypes.get(ext) || (/^audio\/[a-z0-9.+-]+$/.test(declared) ? declared : null);
 }
 
@@ -123,7 +126,7 @@ function publicItem(file) {
     path: folder ? id : file.path || id,
     folder,
     size: Number(file.size) || 0,
-    streamUrl: mediaType(file) ? prefix + '/stream?id=' + id : null,
+    ...fileStreamLinks(mediaType(file, true), prefix + '/stream?id=' + id),
   };
 }
 
@@ -310,7 +313,7 @@ export function createPcloudHandler({ env = process.env, request = globalThis.fe
     try {
       const options = { signal: controller.signal };
       const { metadata } = await api(session, 'stat', { fileid }, options);
-      const type = mediaType(metadata);
+      const type = mediaType(metadata, true);
       if (!type) throw new PcloudError(415, '请选择支持的 pCloud 音频或歌词文件。');
       if (type === 'lyrics' && Number(metadata.size) > lyricsLimit) {
         throw new PcloudError(413, 'pCloud 歌词文件超过 1 MB。');

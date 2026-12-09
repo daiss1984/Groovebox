@@ -1,3 +1,4 @@
+import { fileStreamLinks, videoType } from './video-type.mjs';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { dirname, extname } from 'node:path';
 import { Readable } from 'node:stream';
@@ -103,10 +104,12 @@ function redirect(res, destination, cookies) {
   res.writeHead(303, { Location: destination, 'Set-Cookie': cookies }).end();
 }
 
-function mediaType(file) {
+function mediaType(file, includeVideo = false) {
   if (!file || file.capabilities?.canDownload === false || file.trashed) return null;
   const mime = String(file.mimeType || '').toLowerCase();
   if (mime.startsWith('application/vnd.google-apps.')) return null;
+  const video = includeVideo && videoType(file.name, mime);
+  if (video) return video;
   const extension = extname(String(file.name || '')).toLowerCase();
   if (extension === '.lrc' || extension === '.vtt') return 'lyric';
   return supportedAudio.get(extension) ||
@@ -116,11 +119,11 @@ function mediaType(file) {
 function publicItem(file) {
   if (!fileKey.test(file?.id ?? '') || typeof file.name !== 'string' || !file.name) return null;
   const folder = file.mimeType === driveFolder;
-  const type = mediaType(file);
+  const type = mediaType(file, true);
   if (!folder && !type) return null;
   return {
     id: file.id, name: file.name, path: file.id, folder, size: Number(file.size) || 0,
-    streamUrl: type ? prefix + '/stream?id=' + encodeURIComponent(file.id) : null,
+    ...fileStreamLinks(type, prefix + '/stream?id=' + encodeURIComponent(file.id)),
   };
 }
 
@@ -434,7 +437,7 @@ export function createGdriveHandler({ env = process.env, request = globalThis.fe
       const info = await parseJson(await driveRequest(session, requestURL(base, {
         supportsAllDrives: 'true', fields: 'id,name,mimeType,size,trashed,capabilities(canDownload)',
       }), { signal: controller.signal }));
-      const type = mediaType(info);
+      const type = mediaType(info, true);
       if (!type) throw new DriveError(415, '此 Google Drive 文件不是可播放的音频或歌词。');
       if (type === 'lyric' && Number(info.size) > 1_000_000) throw new DriveError(413, 'Google Drive 歌词文件过大。');
 

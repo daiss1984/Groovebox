@@ -1,3 +1,4 @@
+import { fileStreamLinks, videoType } from './video-type.mjs';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { extname } from 'node:path';
 import { Readable } from 'node:stream';
@@ -97,24 +98,26 @@ function redirect(res, target, cookies) {
   res.writeHead(303, { Location: target, 'Set-Cookie': cookies }).end();
 }
 
-function mediaType(file) {
+function mediaType(file, includeVideo = false) {
   if (Number(file?.resType) !== 1 || typeof file.fileName !== 'string') return null;
   const ext = extname(file.fileName).toLowerCase();
   if (ext === '.lrc' || ext === '.vtt') return 'lyric';
   const mime = String(file.mineType ?? '').toLowerCase();
+  const video = includeVideo && videoType(file.fileName, mime);
+  if (video) return video;
   return audioTypes.get(ext) || (/^audio\/[a-z0-9.+-]+$/.test(mime) ? mime : null);
 }
 
 function publicItem(file) {
   if (!isFileId(file?.fileId) || typeof file.fileName !== 'string' || !file.fileName) return null;
   const folder = Number(file.resType) === 2;
-  const type = mediaType(file);
+  const type = mediaType(file, true);
   if (!folder && !type) return null;
   const size = Number(file.fileSize);
   return {
     id: file.fileId, name: file.fileName, path: file.fileId, folder,
     size: Number.isSafeInteger(size) && size >= 0 ? size : 0,
-    streamUrl: type ? prefix + '/stream?id=' + encodeURIComponent(file.fileId) : null,
+    ...fileStreamLinks(type, prefix + '/stream?id=' + encodeURIComponent(file.fileId)),
   };
 }
 
@@ -337,7 +340,7 @@ export function createGuangyaHandler({ env = process.env, request = globalThis.f
     const record = { expiresAt: Infinity };
     record.value = (async () => {
       const { fileInfo } = await query(session, 'get_file_detail', { fileId: id });
-      const type = mediaType(fileInfo);
+      const type = mediaType(fileInfo, true);
       if (fileInfo?.fileId !== id || !type) throw new GuangyaError(415, '此光鸭云盘文件不是可播放的音频或歌词。');
       if (type === 'lyric' && Number(fileInfo.fileSize) > lyricLimit) throw new GuangyaError(413, '光鸭云盘歌词文件超过 1 MB。');
       const signed = await query(session, 'get_res_download_url', { fileId: id });
