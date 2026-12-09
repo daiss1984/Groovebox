@@ -713,7 +713,7 @@ function selectedTracks() {
   return rows.filter(track => selectedTrackIds.has(track.id));
 }
 function selectedLibraryTracks() {
-  return selectedTracks().filter(track => track.provider !== 'demo');
+  return selectedTracks();
 }
 function updateSelectionControls() {
   const selectAll = $('#select-all-tracks');
@@ -1017,11 +1017,11 @@ function playlistSearch() {
   return '<div class="download-filters"><label>' + label + '<input id="playlist-search" type="search" aria-label="' +
     label + '" value="' + esc(playlistQuery) + '"></label></div>';
 }
-function playlistMissingLocalAudio(playlist, tracks) {
+function missingLocalAudioNotice(trackIds, tracks) {
   const available = new Set(tracks.filter(track => track.provider === 'local').map(track => track.id));
-  const missing = new Set(playlist.tracks.filter(id => typeof id === 'string' && id.startsWith('local:') && !available.has(id)));
+  const missing = new Set(trackIds.filter(id => typeof id === 'string' && id.startsWith('local:') && !available.has(id)));
   if (!missing.size) return '';
-  const message = t('此浏览器缺少歌单中 {tracks}的本地音频。请按原来的方式重新导入文件或文件夹。',
+  const message = t('此浏览器缺少 {tracks}的本地音频。请按原来的方式重新导入文件或文件夹。',
     'This browser is missing the local audio for {tracks}. Import the original files or folder the same way as before.',
     { tracks: trackCount(missing.size) });
   return '<aside class="setting-card"><p>' + esc(message) + '</p><div class="actions">' +
@@ -2296,11 +2296,12 @@ function render() {
       ? t('未知专辑艺人', 'Unknown album artist') : '';
     const creditLinks = section === 'album' ? albumArtistLinks(tracks) : '';
     const countLabel = tracks.length || !artistAlbums ? trackCount(tracks.length) : '';
-    const missingLocalAudio = playlist ? playlistMissingLocalAudio(playlist, tracks) : '';
+    const savedTrackIds = playlist?.tracks ?? (route === 'favorites' ? state.favorites : undefined);
+    const missingLocalAudio = savedTrackIds ? missingLocalAudioNotice(savedTrackIds, tracks) : '';
     content.innerHTML = head(title, [countLabel, !creditLinks && albumCredit].filter(Boolean).join(' · '), actions, creditLinks) +
       bulkTagStatusMarkup() + artistArtwork + albumArtwork + (route === 'offline' ? downloadedControls() : '') +
       (route === 'songs' && scanJob?.library ? scanStatusMarkup() : '') +
-      (playlist ? playlistDownloadStatus(playlist) + playlistSearch() + missingLocalAudio : '') + folderMarkup + genreMarkup +
+      (playlist ? playlistDownloadStatus(playlist) + playlistSearch() : '') + missingLocalAudio + folderMarkup + genreMarkup +
       (arranged.length || !(folderMarkup || genreMarkup || artistAlbums || missingLocalAudio) ?
         (playlist ? playlistTrackRows : trackRows)(arranged, { emptyMessage, reordering, discGroups,
           playlistContexts: playlist && localPlaylistContexts(playlist, arranged) }) : '') + artistAlbums;
@@ -3610,7 +3611,7 @@ function trackMenu(track) {
   const libraryAction = removed
     ? (sourceVisibleInCatalog(librarySourceId(track))
       ? menuItem(t('加回曲库', 'Add Back to Library'), 'list-plus', 'restore-library-track', track.id) : '')
-    : (track.provider !== 'demo' ? menuItem(t('从曲库移除', 'Remove from Library'), 'trash-2', 'remove-track', track.id) : '');
+    : menuItem(t('从曲库移除', 'Remove from Library'), 'trash-2', 'remove-track', track.id);
   openDialog(track.title, '<div class="dialog-options">' +
     menuItem(t('下一首播放', 'Play Next'), 'list-start', 'enqueue-next', track.id) +
     menuItem(t('添加到播放队列', 'Add to Queue'), 'list-end', 'enqueue', track.id) +
@@ -6859,7 +6860,7 @@ function clearPreparedDownload(trackId) {
 }
 async function forgetTrack(id, removeAudio = false) {
   const track = find(id);
-  if (!track || track.provider === 'demo' || removingTracks.has(id)) return false;
+  if (!track || removingTracks.has(id)) return false;
   removingTracks.add(id);
   try {
     await removeTrackFromLibrary(track, removeAudio);
