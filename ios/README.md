@@ -17,7 +17,7 @@
 
 本机只有 Command Line Tools，没有完整 Xcode。`sh ios/checks/check.sh` 会实际编译运行五组检查：HTTPS 地址和文件名、本机真实音频文件存储、存储 actor 的版本回执与复制中取消、URLProtocol 模拟百度服务的异步协议与下载、跨标签和批量下载生命周期；另检查 Swift 语法、工程引用、图标和隐私声明。这些测试不会读取现有网盘或工具凭据。大文件取消用例使用合成字节文件验证复制和清理，不作为格式解码能力或音质证明。
 
-[独立版验收记录（9510ab7）](https://github.com/daiss1984/Groovebox/actions/runs/48469245362) 已通过 Xcode 16.4 / iOS 18.5 SDK 无签名编译、模拟器安装与启动、四组逻辑检查及两项原生界面用例，0 失败。删除后的文件检查确认 App 副本已移除、Inbox 原文件 SHA256 未变。后续提交以[对应 CI 结果](https://github.com/daiss1984/Groovebox/actions/workflows/ios-build.yml)为准。
+[独立版验收记录（f1176e5）](https://github.com/daiss1984/Groovebox/actions/runs/48483297754) 已通过 Xcode 16.4 / iOS 18.5 SDK 无签名编译、模拟器安装与启动、五组逻辑检查及两项原生界面用例，0 失败。用例包含两首真实 WAV 的切歌、返回桌面后播放时钟继续前进、搜索、多选删除和重启；删除后的文件检查确认两份 App 副本均已移除，两个 Inbox 原文件的 SHA256 均未改变。后续提交以[对应 CI 结果](https://github.com/daiss1984/Groovebox/actions/workflows/ios-build.yml)为准。
 
 原生界面用例覆盖扫描真实 WAV、AVPlayer 时钟、搜索、删除与重启持久化，以及可选服务器的地址校验和失败恢复。模拟器通过不等于物理 iPhone、真实百度账号或后台锁屏验收通过。
 
