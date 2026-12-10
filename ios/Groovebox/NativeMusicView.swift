@@ -12,8 +12,14 @@ final class NativeMusicModel: ObservableObject {
     @Published private(set) var duration: Double = 0
     @Published private(set) var importing = false
     @Published private(set) var storageError: String?
+    @Published private(set) var loading = true
+    @Published private(set) var available = false
     @Published var error: String?
-    private var store: NativeMusicStore?
+    private let libraryWorker: NativeMusicLibrary
+    private var appliedRevision: UInt64?
+    private var playbackRequest = UUID()
+    private var pendingPlaybackTrack: UUID?
+    private var pendingDeletions = Set<UUID>()
     private let player = AVPlayer()
     private var timeObserver: Any?
     private var completionObserver: NSObjectProtocol?
@@ -29,17 +35,23 @@ final class NativeMusicModel: ObservableObject {
     private var interruptedTrack: UUID?
 
 
-    var available: Bool { store != nil }
-
     init() {
-        do {
-            let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            let library = try NativeMusicStore(root: documents.appendingPathComponent("NativeMusic", isDirectory: true))
-            store = library
-            tracks = library.tracks
-        } catch {
-            // Never recreate or overwrite a catalog that failed to open.
-            storageError = "本机曲库无法打开，原文件已保留。" + error.localizedDescription
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let worker = NativeMusicLibrary(root: documents.appendingPathComponent("NativeMusic", isDirectory: true))
+        libraryWorker = worker
+        // Opening, catalog validation and every file operation execute on the
+        // library actor; the MainActor only publishes immutable snapshots.
+        Task { @MainActor [weak self] in
+            let receipt = await worker.open()
+            guard let self else { return }
+            self.apply(receipt.snapshot)
+            do {
+                try receipt.result.get()
+                self.available = true
+            } catch {
+                self.storageError = "本机曲库无法打开，原文件已保留。" + error.localizedDescription
+            }
+            self.loading = false
         }
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in
@@ -81,18 +93,56 @@ final class NativeMusicModel: ObservableObject {
         for (command, target) in remoteTargets { command.removeTarget(target) }
     }
 
-    private func library() throws -> NativeMusicStore {
-        guard let store else { throw MusicError.unavailable(storageError ?? "本机曲库不可用。") }
-        return store
+    private func requireLibrary() throws {
+        guard available else {
+            throw MusicError.unavailable(storageError ?? (loading ? "本机曲库正在加载，请稍后重试。" : "本机曲库不可用。"))
+        }
+    }
+
+    private func apply(_ snapshot: NativeMusicSnapshot) {
+        if let appliedRevision, snapshot.revision <= appliedRevision { return }
+        appliedRevision = snapshot.revision
+        tracks = snapshot.tracks
+        if let current, !tracks.contains(where: { $0.id == current.id }) {
+            // A user may already have selected a surviving song while deletion
+            // of the old item was queued. Preserve that newer playback request.
+            let pendingSurvives = pendingPlaybackTrack.map { id in
+                tracks.contains(where: { $0.id == id }) && !pendingDeletions.contains(id)
+            } ?? false
+            if !pendingSurvives { invalidatePlaybackRequest() }
+            pausePlayer()
+            clearItemObservers()
+            player.replaceCurrentItem(with: nil)
+            self.current = nil
+            invalidateRemoteCommands()
+            playing = false
+            elapsed = 0
+            duration = 0
+        }
+        updateNowPlaying()
+    }
+
+    private func beginLibraryOperation() {
+        importCount += 1
+        importing = true
+    }
+
+    private func endLibraryOperation() {
+        importCount -= 1
+        importing = importCount > 0
+    }
+
+    private func invalidatePlaybackRequest() {
+        playbackRequest = UUID()
+        pendingPlaybackTrack = nil
     }
 
     /// Also used by the native Baidu client before it deletes its temporary file.
     func importDownloadedFile(_ url: URL, originalName: String) async throws -> NativeTrack {
         try Task.checkCancellation()
-        _ = try library()
-        importCount += 1
-        importing = true
-        defer { importCount -= 1; importing = importCount > 0 }
+        try requireLibrary()
+        beginLibraryOperation()
+        defer { endLibraryOperation() }
         let scope = url.startAccessingSecurityScopedResource()
         defer { if scope { url.stopAccessingSecurityScopedResource() } }
         let asset = AVURLAsset(url: url)
@@ -106,37 +156,60 @@ final class NativeMusicModel: ObservableObject {
                 if item.commonKey == .commonKeyAlbumName { album = text }
             }
         }
-        // The model owns the store on MainActor. Each synchronous mutation and
-        // resulting snapshot are published together after metadata awaits.
         try Task.checkCancellation()
-        let store = try library()
-        let track = try store.importFile(url, originalName: originalName, title: title, artist: artist, album: album, duration: length)
-        tracks = store.tracks
-        return track
+        let receipt = await libraryWorker.importFile(url, originalName: originalName, title: title, artist: artist, album: album, duration: length)
+        // Even a failed operation may have a newer partial-success snapshot.
+        // Await the worker's complete exit before releasing source access.
+        apply(receipt.snapshot)
+        return try receipt.result.get()
     }
 
     func importFiles(_ urls: [URL]) async {
         var failures: [String] = []
         for url in urls {
             do { _ = try await importDownloadedFile(url, originalName: url.lastPathComponent) }
+            catch is CancellationError { break }
             catch { failures.append(url.lastPathComponent + "：" + error.localizedDescription) }
         }
         if !failures.isEmpty { error = failures.joined(separator: "\n") }
     }
 
     func scanInbox() {
-        do {
-            let store = try library()
-            _ = try store.scanInbox()
-            tracks = store.tracks
-        } catch { self.error = error.localizedDescription }
+        guard available, !importing else { return }
+        beginLibraryOperation()
+        Task { @MainActor [weak self, libraryWorker] in
+            let receipt = await libraryWorker.scanInbox()
+            guard let self else { return }
+            defer { self.endLibraryOperation() }
+            self.apply(receipt.snapshot)
+            do { _ = try receipt.result.get() }
+            catch { self.error = error.localizedDescription }
+        }
     }
 
     func play(_ track: NativeTrack) {
-        guard remotePlaybackEnabled else { return }
+        guard available, remotePlaybackEnabled, !pendingDeletions.contains(track.id),
+              tracks.contains(where: { $0.id == track.id }) else { return }
+        pause()
+        invalidateRemoteCommands()
+        let request = UUID()
+        playbackRequest = request
+        pendingPlaybackTrack = track.id
+        Task { @MainActor [weak self, libraryWorker] in
+            let receipt = await libraryWorker.fileURL(for: track.id)
+            guard let self else { return }
+            self.apply(receipt.snapshot)
+            guard self.playbackRequest == request, self.remotePlaybackEnabled,
+                  !self.pendingDeletions.contains(track.id), self.tracks.contains(where: { $0.id == track.id }) else { return }
+            self.pendingPlaybackTrack = nil
+            do { self.startPlayback(track, url: try receipt.result.get()) }
+            catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func startPlayback(_ track: NativeTrack, url: URL) {
         interruptedTrack = nil
         do {
-            let url = try library().fileURL(for: track.id)
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
             try AVAudioSession.sharedInstance().setActive(true)
             // Invalidate commands queued for the previous item before replacing it.
@@ -151,7 +224,7 @@ final class NativeMusicModel: ObservableObject {
             itemObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
                 Task { @MainActor [weak self] in
                     guard let self, self.player.currentItem === item else { return }
-                    if item.status == .failed {
+                    if item.status == .failed, self.pendingPlaybackTrack == nil {
                         self.pause()
                         self.error = item.error?.localizedDescription ?? "此音频无法由当前 iOS 解码。"
                     }
@@ -170,11 +243,16 @@ final class NativeMusicModel: ObservableObject {
     }
 
     func pause() {
+        invalidatePlaybackRequest()
+        pausePlayer()
+        updateNowPlaying()
+    }
+
+    private func pausePlayer() {
         interruptedTrack = nil
         requestedPlayback = false
         player.pause()
         playing = false
-        updateNowPlaying()
     }
 
     /// The optional Web player owns system playback while its tab is selected.
@@ -189,8 +267,14 @@ final class NativeMusicModel: ObservableObject {
     }
 
     private func resumePlayback() {
-        guard remotePlaybackEnabled, current != nil else { return }
+        guard remotePlaybackEnabled, pendingPlaybackTrack == nil, let current,
+              !pendingDeletions.contains(current.id), tracks.contains(where: { $0.id == current.id }) else { return }
+        invalidatePlaybackRequest()
         interruptedTrack = nil
+        if player.currentItem?.status == .failed {
+            error = player.currentItem?.error?.localizedDescription ?? "此音频无法由当前 iOS 解码。"
+            return
+        }
         if duration > 0 && elapsed >= duration - 0.1 { seek(to: 0) }
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
@@ -225,13 +309,15 @@ final class NativeMusicModel: ObservableObject {
 
     func togglePlayback() {
         guard remotePlaybackEnabled else { return }
+        if pendingPlaybackTrack != nil { pause(); return }
         if playing || requestedPlayback { pause() }
         else if current != nil { resumePlayback() }
         else if let first = tracks.first { play(first) }
     }
 
     func seek(to seconds: Double) {
-        guard current != nil, seconds.isFinite else { return }
+        guard let current, !pendingDeletions.contains(current.id), seconds.isFinite else { return }
+        invalidatePlaybackRequest()
         let position = min(max(0, seconds), max(duration, 0))
         player.seek(to: CMTime(seconds: position, preferredTimescale: 600))
         elapsed = position
@@ -248,27 +334,32 @@ final class NativeMusicModel: ObservableObject {
 
     func previous() {
         guard let current, let index = tracks.firstIndex(where: { $0.id == current.id }) else { return }
-        if elapsed > 3 || index == 0 { seek(to: 0) }
+        if pendingDeletions.contains(current.id) {
+            if index > 0 { play(tracks[index - 1]) }
+        } else if elapsed > 3 || index == 0 { seek(to: 0) }
         else { play(tracks[index - 1]) }
     }
 
     func remove(ids: Set<UUID>) {
-        do {
-            let store = try library()
-            try store.remove(ids: ids)
-            tracks = store.tracks
-            if let current, ids.contains(current.id) {
-                pause()
-                clearItemObservers()
-                player.replaceCurrentItem(with: nil)
-                self.current = nil
-                invalidateRemoteCommands()
-                playing = false
-                elapsed = 0
-                duration = 0
+        guard available, !ids.isEmpty else { return }
+        let deleting = ids.subtracting(pendingDeletions)
+        guard !deleting.isEmpty else { return }
+        pendingDeletions.formUnion(deleting)
+        if current.map({ deleting.contains($0.id) }) == true || pendingPlaybackTrack.map({ deleting.contains($0) }) == true {
+            pause()
+        }
+        beginLibraryOperation()
+        Task { @MainActor [weak self, libraryWorker] in
+            let receipt = await libraryWorker.remove(ids: deleting)
+            guard let self else { return }
+            defer {
+                self.pendingDeletions.subtract(deleting)
+                self.endLibraryOperation()
             }
-            updateNowPlaying()
-        } catch { self.error = error.localizedDescription }
+            self.apply(receipt.snapshot)
+            do { try receipt.result.get() }
+            catch { self.error = error.localizedDescription }
+        }
     }
 
     private func invalidateRemoteCommands() {
@@ -327,13 +418,14 @@ final class NativeMusicModel: ObservableObject {
         if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         let center = MPRemoteCommandCenter.shared()
-        center.playCommand.isEnabled = true
-        center.pauseCommand.isEnabled = true
-        center.togglePlayPauseCommand.isEnabled = true
+        let canResume = !pendingDeletions.contains(current.id) && pendingPlaybackTrack == nil
+        center.playCommand.isEnabled = canResume
+        center.pauseCommand.isEnabled = !pendingDeletions.contains(current.id)
+        center.togglePlayPauseCommand.isEnabled = !pendingDeletions.contains(current.id)
         let index = tracks.firstIndex { $0.id == current.id }
         center.nextTrackCommand.isEnabled = index.map { $0 + 1 < tracks.count } ?? false
         center.previousTrackCommand.isEnabled = index != nil
-        center.changePlaybackPositionCommand.isEnabled = duration > 0
+        center.changePlaybackPositionCommand.isEnabled = duration > 0 && canResume
     }
 
     private func clearItemObservers() {
@@ -374,6 +466,9 @@ struct NativeMusicView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                if model.loading {
+                    ProgressView("正在加载本机曲库…").padding().accessibilityIdentifier("native-library-loading")
+                }
                 if let message = model.storageError {
                     Text(message).foregroundStyle(.red).padding().accessibilityIdentifier("native-storage-error")
                 }
@@ -400,9 +495,9 @@ struct NativeMusicView: View {
                     }
                 }.padding(.horizontal).padding(.bottom, 6)
                 List {
-                    if model.tracks.isEmpty {
+                    if model.tracks.isEmpty && !model.loading {
                         ContentUnavailableView("还没有本机音乐", systemImage: "music.note", description: Text("可从“文件”导入音频，或将音乐放入“文件”中 Groovebox/NativeMusic/Inbox 后点击扫描。导入保留原文件，只保存本App副本。"))
-                    } else if filtered.isEmpty {
+                    } else if filtered.isEmpty && !model.loading {
                         Text("没有匹配的歌曲").foregroundStyle(.secondary)
                     }
                     ForEach(groups, id: \.id) { group in
@@ -415,7 +510,7 @@ struct NativeMusicView: View {
             .navigationTitle("本机音乐")
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if model.importing { ProgressView().accessibilityLabel("正在导入") }
+                    if model.importing { ProgressView().accessibilityLabel("正在更新曲库") }
                     Button { showImporter = true } label: { Label("导入", systemImage: "plus") }
                         .disabled(!model.available || model.importing).accessibilityIdentifier("native-import-files")
                     Button { model.scanInbox() } label: { Label("扫描 Inbox", systemImage: "folder") }
@@ -428,6 +523,10 @@ struct NativeMusicView: View {
                 case .success(let urls): Task { await model.importFiles(urls) }
                 case .failure(let error): model.error = error.localizedDescription
                 }
+            }
+            .onChange(of: model.tracks.map(\.id)) { _, ids in
+                selected.formIntersection(ids)
+                pendingDelete.formIntersection(ids)
             }
             .confirmationDialog("删除本App中的 \(pendingDelete.count) 首音乐副本？外部原文件和 Inbox 原件不会删除。", isPresented: $confirmDelete, titleVisibility: .visible) {
                 Button("删除本App副本", role: .destructive) {

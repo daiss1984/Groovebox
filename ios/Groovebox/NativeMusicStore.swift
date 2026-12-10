@@ -2,7 +2,7 @@ import Foundation
 import CryptoKit
 import Darwin
 
-struct NativeTrack: Codable, Identifiable, Equatable {
+struct NativeTrack: Codable, Identifiable, Equatable, Sendable {
     let id: UUID
     let title: String
     let artist: String
@@ -12,6 +12,18 @@ struct NativeTrack: Codable, Identifiable, Equatable {
     let importedAt: Date
     let duration: Double?
     let sha256: String
+}
+
+/// Cancellation is signalled from outside the library actor while synchronous
+/// file IO runs. No caller returns until that IO and its cleanup have finished.
+final class NativeMusicCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    func cancel() { lock.lock(); cancelled = true; lock.unlock() }
+    func check() throws {
+        lock.lock(); let stopped = cancelled; lock.unlock()
+        if stopped { throw CancellationError() }
+    }
 }
 
 /// All catalog and file operations are serialized by this instance's lock.
@@ -84,12 +96,15 @@ final class NativeMusicStore {
     }
 
     func importFile(_ source: URL, originalName: String? = nil, title: String? = nil,
-                    artist: String? = nil, album: String? = nil, duration: Double? = nil) throws -> NativeTrack {
-        try locked { try importUnlocked(source, originalName: originalName, title: title, artist: artist, album: album, duration: duration) }
+                    artist: String? = nil, album: String? = nil, duration: Double? = nil,
+                    cancellation: NativeMusicCancellation? = nil) throws -> NativeTrack {
+        try locked { try importUnlocked(source, originalName: originalName, title: title, artist: artist, album: album, duration: duration, cancellation: cancellation) }
     }
 
     private func importUnlocked(_ source: URL, originalName: String? = nil, title: String? = nil,
-                                artist: String? = nil, album: String? = nil, duration: Double? = nil) throws -> NativeTrack {
+                                artist: String? = nil, album: String? = nil, duration: Double? = nil,
+                                cancellation: NativeMusicCancellation? = nil) throws -> NativeTrack {
+        try cancellation?.check()
         guard source.isFileURL, Self.regular(source), duration.map({ $0.isFinite && $0 >= 0 }) ?? true else { throw StoreError.invalidFile }
         let name = originalName ?? source.lastPathComponent
         let ext = URL(fileURLWithPath: name).pathExtension.lowercased()
@@ -108,13 +123,16 @@ final class NativeMusicStore {
         var digest = SHA256()
         do {
             while let bytes = try input.read(upToCount: 1024 * 1024), !bytes.isEmpty {
+                try cancellation?.check()
                 digest.update(data: bytes)
                 try output.write(contentsOf: bytes)
             }
+            try cancellation?.check()
             try output.synchronize()
             try output.close()
         } catch { try? output.close(); throw error }
         let hash = digest.finalize().map { String(format: "%02x", $0) }.joined()
+        try cancellation?.check()
         if let existing = catalog.first(where: { $0.sha256 == hash }) {
             // The Files app can remove or replace a copy while this store stays
             // alive. A dedupe hit only succeeds when its destination still exists.
@@ -128,13 +146,19 @@ final class NativeMusicStore {
                                 artist: artist ?? "", album: album ?? "", originalName: name,
                                 storedName: storedName, importedAt: Date(), duration: duration, sha256: hash)
         try fm.moveItem(at: temporary, to: destination)
-        do { try commit(catalog + [track]) }
+        do {
+            // This is the cancellation boundary. Once the catalog transaction
+            // starts, finish it and report the actual stored state.
+            try cancellation?.check()
+            try commit(catalog + [track])
+        }
         catch { try? fm.removeItem(at: destination); throw error }
         return track
     }
 
-    func remove(ids: Set<UUID>) throws {
+    func remove(ids: Set<UUID>, cancellation: NativeMusicCancellation? = nil) throws {
         try locked {
+            try cancellation?.check()
             let removed = catalog.filter { ids.contains($0.id) }
             guard !removed.isEmpty else { return }
             // Hard-link backups keep original bytes available for rollback without copying
@@ -146,6 +170,7 @@ final class NativeMusicStore {
                 if !preserveBackups { for pair in backups { try? fm.removeItem(at: pair.backup) } }
             }
             for track in removed {
+                try cancellation?.check()
                 let original = root.appendingPathComponent(track.storedName)
                 var info = stat()
                 if lstat(original.path, &info) != 0 {
@@ -160,6 +185,7 @@ final class NativeMusicStore {
                 try fm.linkItem(at: original, to: backup)
                 backups.append((original, backup))
             }
+            try cancellation?.check()
             try commit(catalog.filter { !ids.contains($0.id) })
             do {
                 for pair in backups { try fm.removeItem(at: pair.original) }
@@ -177,13 +203,15 @@ final class NativeMusicStore {
         }
     }
 
-    func scanInbox() throws -> [NativeTrack] {
+    func scanInbox(cancellation: NativeMusicCancellation? = nil) throws -> [NativeTrack] {
         try locked {
+            try cancellation?.check()
             guard Self.isDirectory(inboxURL) else { throw StoreError.invalidFile }
             var imported: [NativeTrack] = []
             for url in try fm.contentsOfDirectory(at: inboxURL, includingPropertiesForKeys: nil).sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                try cancellation?.check()
                 guard Self.regular(url), Self.extensions.contains(url.pathExtension.lowercased()) else { continue }
-                let track = try importUnlocked(url)
+                let track = try importUnlocked(url, cancellation: cancellation)
                 if !imported.contains(where: { $0.id == track.id }) { imported.append(track) }
             }
             return imported

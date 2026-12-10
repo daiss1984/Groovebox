@@ -26,6 +26,9 @@ final class BaiduNativeModel: ObservableObject {
     private enum OperationKind { case authorization, list, download, disconnect }
     private var operationKind: OperationKind?
     private var owner = UUID()
+    // A cancelled transfer may have won the library commit just before its
+    // receipt reaches MainActor. Keep its result tied to its original queue.
+    private var downloadBatchID: UUID?
     private var client: BaiduNativeClient?
     private var operation: Task<Void, Never>?
 
@@ -153,6 +156,7 @@ final class BaiduNativeModel: ObservableObject {
         let queue = files.filter { $0.isAudio && seen.insert($0.id).inserted }
         guard !queue.isEmpty else { message = "请先选择音乐文件。"; return }
         let id = begin(.download)
+        downloadBatchID = id
         downloads = queue.map { BaiduNativeDownload(id: $0.id, name: $0.name, state: .pending) }
         message = "正在依次下载原文件，完成后可在“本机音乐”打开。"
         operation = Task {
@@ -165,8 +169,12 @@ final class BaiduNativeModel: ObservableObject {
                     defer { BaiduNativeClient.removeTemporaryDownload(url) }
                     guard active(id) else { return }
                     try await onSave(url, file.name)
+                    if downloadBatchID == id, downloads.indices.contains(index), downloads[index].id == file.id {
+                        // A successful save callback acknowledges a committed
+                        // local copy even if cancellation arrived after commit.
+                        downloads[index].state = .saved
+                    }
                     guard active(id) else { return }
-                    downloads[index].state = .saved
                 } catch {
                     guard active(id) else { return }
                     downloads[index].state = .failed

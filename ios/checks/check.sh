@@ -8,6 +8,8 @@ swiftc Groovebox/ServerAddress.swift checks/AddressChecks.swift -o "$TEMP_DIR/ad
 "$TEMP_DIR/address-checks"
 swiftc Groovebox/NativeMusicStore.swift checks/NativeMusicChecks.swift -o "$TEMP_DIR/native-music-checks"
 "$TEMP_DIR/native-music-checks"
+swiftc -swift-version 5 -strict-concurrency=complete -warnings-as-errors Groovebox/NativeMusicStore.swift Groovebox/NativeMusicLibrary.swift checks/NativeMusicLibraryChecks.swift -o "$TEMP_DIR/native-library-checks"
+"$TEMP_DIR/native-library-checks"
 swiftc Groovebox/BaiduNativeClient.swift checks/BaiduNativeChecks.swift -o "$TEMP_DIR/baidu-native-checks"
 "$TEMP_DIR/baidu-native-checks"
 swiftc -swift-version 5 Groovebox/BaiduNativeClient.swift Groovebox/BaiduNativeModel.swift checks/BaiduNativeModelChecks.swift -o "$TEMP_DIR/baidu-model-checks"
@@ -26,6 +28,11 @@ for c in ['A80000000000000000000003','A80000000000000000000004']:
  assert settings['PRODUCT_BUNDLE_IDENTIFIER']=='com.shaoshuaidai.musicer.groovebox.ios'
 for ref in ['A20000000000000000000001','A20000000000000000000002','A20000000000000000000003','A20000000000000000000004','A20000000000000000000005']:
  assert (Path('Groovebox')/o[ref]['path']).exists()
+for n in range(1,7):
+ ref=f'C2000000000000000000000{n}'; build=f'C1000000000000000000000{n}'
+ assert (Path('Groovebox')/o[ref]['path']).exists()
+ assert ref in o['A30000000000000000000002']['children']
+ assert o[build]['fileRef']==ref and build in o['A40000000000000000000001']['files']
 privacy_ref='A20000000000000000000007'
 assert (Path('Groovebox')/o[privacy_ref]['path']).exists()
 assert privacy_ref in o['A30000000000000000000002']['children']

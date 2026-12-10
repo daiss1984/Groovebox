@@ -21,6 +21,8 @@ final class NativeMusicTests: XCTestCase {
         app.tabBars.buttons["本机音乐"].tap()
         let scan = app.buttons["native-scan-inbox"]
         XCTAssertTrue(scan.waitForExistence(timeout: 10))
+        let libraryReady = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: scan)
+        XCTAssertEqual(XCTWaiter.wait(for: [libraryReady], timeout: 10), .completed, "The independent library must finish opening before scanning.")
         XCTAssertTrue(scan.isEnabled)
         scan.tap()
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "native-track-"))
@@ -29,7 +31,7 @@ final class NativeMusicTests: XCTestCase {
         XCTAssertTrue(tracks.firstMatch.waitForExistence(timeout: 15))
         XCTAssertEqual(tracks.count, 2)
         tracks.firstMatch.tap()
-        XCTAssertEqual(app.staticTexts["native-now-playing"].label, "Native integration tone A")
+        waitForTitle("Native integration tone A", in: app)
         let elapsed = app.staticTexts["native-elapsed"]
         let clockMoves = XCTNSPredicateExpectation(predicate: NSPredicate { element, _ in
             guard let label = (element as? XCUIElement)?.label else { return false }
@@ -50,9 +52,9 @@ final class NativeMusicTests: XCTestCase {
         XCTAssertEqual(toggle.value as? String, "已暂停")
 
         app.buttons["native-next"].tap()
-        XCTAssertEqual(app.staticTexts["native-now-playing"].label, "Native integration tone B")
+        waitForTitle("Native integration tone B", in: app)
         app.buttons["native-previous"].tap()
-        XCTAssertEqual(app.staticTexts["native-now-playing"].label, "Native integration tone A")
+        waitForTitle("Native integration tone A", in: app)
         if toggle.value as? String == "正在播放" { toggle.tap() }
 
         let search = app.textFields["native-search"]
@@ -84,5 +86,13 @@ final class NativeMusicTests: XCTestCase {
     private static func seconds(_ label: String) -> Int {
         let parts = label.split(separator: ":").compactMap { Int($0) }
         return parts.count == 2 ? parts[0] * 60 + parts[1] : -1
+    }
+
+    @MainActor
+    private func waitForTitle(_ title: String, in app: XCUIApplication) {
+        let playing = app.staticTexts["native-now-playing"]
+        let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", title), object: playing)
+        XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed)
+        XCTAssertEqual(playing.label, title)
     }
 }

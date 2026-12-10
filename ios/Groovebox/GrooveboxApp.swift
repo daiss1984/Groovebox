@@ -13,6 +13,9 @@ struct GrooveboxApp: App {
                     .tabItem { Label("本机音乐", systemImage: "music.note.house") }.tag(MusicTab.local)
                 BaiduNativeView(onDownload: { url, name in
                     let track = try await music.importDownloadedFile(url, originalName: name)
+                    // A completed storage commit remains saved if cancellation
+                    // arrives with its receipt, but must not start playback.
+                    guard !Task.isCancelled else { return }
                     tab = .local
                     music.setRemotePlaybackEnabled(true)
                     music.play(track)

@@ -125,8 +125,10 @@ private struct BaiduNativeModelChecks {
         try await batchCancellationStopsRemaining()
         try await batchCancellationPreservesSaved()
         try await batchCancellationDuringImport()
+        try await batchCommitWinsCancellation()
+        try await lateBatchReceiptCannotChangeNewQueue()
         print("PASS native Baidu model lifecycle: metadata/download survive leave+restore with exact bytes and one import; early authorization cancels; explicit cancel/disconnect stop downloads; old tasks cannot clear new busy")
-        print("PASS native Baidu batch: sequential deduplicated originals, download/import failure isolation, tab continuity, exact completion counts, temp cleanup, cancellation prevents remaining imports")
+        print("PASS native Baidu batch: sequential deduplicated originals, failure isolation, tab continuity, temp cleanup, cancellation prevents remaining imports, committed receipts remain saved, old receipts cannot change a new queue")
     }
 
     @MainActor
@@ -310,5 +312,57 @@ private struct BaiduNativeModelChecks {
         }
         try require(imports == 0 && router.count("metadata") == 1 && router.count("download") == 1, "cancelled import committed or continued the queue")
         try require(!model.busy && model.downloads.map(\.state) == [.cancelled, .cancelled] && model.savedCount == 0, "cancelled import was reported as saved")
+    }
+
+    @MainActor
+    static func batchCommitWinsCancellation() async throws {
+        let (model, _, _) = try await connectedModel()
+        let router = LifecycleProtocol.router
+        var releaseReceipt: CheckedContinuation<Void, Never>?
+        var committed = 0, temporary: URL?
+        defer { releaseReceipt?.resume() }
+        model.downloadFiles([model.files[0], try entry("9007199254740994")]) { url, _ in
+            temporary = url
+            committed += 1
+            // The library has already committed; MainActor has not yet
+            // received its successful receipt. Cancellation cannot undo it.
+            await withCheckedContinuation { releaseReceipt = $0 }
+        }
+        try await waitFor("committed library receipt held") { releaseReceipt != nil }
+        model.cancel()
+        releaseReceipt?.resume(); releaseReceipt = nil
+        try await waitFor("committed receipt and temp cleanup") {
+            model.savedCount == 1 && temporary.map { !FileManager.default.fileExists(atPath: $0.path) } == true
+        }
+        try require(committed == 1 && router.count("metadata") == 1 && router.count("download") == 1, "late cancellation continued the queue")
+        try require(!model.busy && model.downloads.map(\.state) == [.saved, .cancelled], "committed copy was incorrectly reported cancelled")
+    }
+
+    @MainActor
+    static func lateBatchReceiptCannotChangeNewQueue() async throws {
+        let (model, _, _) = try await connectedModel()
+        let router = LifecycleProtocol.router
+        let file = model.files[0]
+        var releaseReceipt: CheckedContinuation<Void, Never>?
+        var oldTemporary: URL?
+        defer { releaseReceipt?.resume() }
+        model.downloadFiles([file]) { url, _ in
+            oldTemporary = url
+            await withCheckedContinuation { releaseReceipt = $0 }
+        }
+        try await waitFor("old committed batch receipt") { releaseReceipt != nil }
+        model.cancel()
+        router.hold("metadata")
+        var newImports = 0
+        // Reuse the exact same file/index: file-ID checks alone cannot
+        // distinguish these two independent batches.
+        model.downloadFiles([file]) { _, _ in newImports += 1 }
+        try await waitFor("new batch held metadata") { router.count("metadata") == 2 }
+        releaseReceipt?.resume(); releaseReceipt = nil
+        try await waitFor("old callback cleanup") { oldTemporary.map { !FileManager.default.fileExists(atPath: $0.path) } == true }
+        try require(model.busy && model.downloads.map(\.state) == [.downloading] && model.savedCount == 0 && newImports == 0, "old receipt changed new queue or cleared busy")
+        router.release("metadata")
+        try await waitFor("new batch completion") { !model.busy }
+        try require(model.downloads.map(\.state) == [.saved] && model.savedCount == 1 && newImports == 1, "new batch did not complete independently")
     }
 }
