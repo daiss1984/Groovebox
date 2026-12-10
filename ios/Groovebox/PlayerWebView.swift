@@ -12,6 +12,9 @@ final class BrowserSession: NSObject, ObservableObject, WKNavigationDelegate, WK
     @Published private(set) var files: [URL] = []
     private(set) var webView: WKWebView?
     private var destinations: [ObjectIdentifier: URL] = [:]
+    private var mainNavigation: WKNavigation?
+    private var loadGeneration = UUID()
+    private var loadTimeout: Task<Void, Never>?
     private let settingsKey = "groovebox.ios.server.v1"
     private var downloadDirectory: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -34,6 +37,7 @@ final class BrowserSession: NSObject, ObservableObject, WKNavigationDelegate, WK
     private func open(_ address: ServerAddress) {
         // Replacing the view stops the previous server. Website storage persists
         // per origin using WebKit's default store, never a non-persistent store.
+        endMainLoad()
         webView?.stopLoading()
         webView?.navigationDelegate = nil
         webView?.uiDelegate = nil
@@ -50,11 +54,55 @@ final class BrowserSession: NSObject, ObservableObject, WKNavigationDelegate, WK
         retry()
     }
 
+    deinit { loadTimeout?.cancel() }
+
     func retry() {
         guard let server, let webView else { return }
+        endMainLoad()
+        webView.stopLoading()
         pageError = nil
         loading = true
-        webView.load(URLRequest(url: server.url))
+        let request = URLRequest(url: server.url, timeoutInterval: 20)
+        if let navigation = webView.load(request) {
+            beginMainLoad(navigation, in: webView)
+        } else {
+            loading = false
+            pageError = "无法启动连接，请重试或更换服务器地址。"
+        }
+    }
+
+    private func beginMainLoad(_ navigation: WKNavigation, in view: WKWebView) {
+        loadTimeout?.cancel()
+        let token = UUID()
+        loadGeneration = token
+        mainNavigation = navigation
+        loading = true
+        pageError = nil
+        loadTimeout = Task { @MainActor [weak self, weak view] in
+            do { try await Task.sleep(nanoseconds: 20_000_000_000) }
+            catch { return }
+            guard !Task.isCancelled, let self, let view,
+                  self.webView === view, self.loadGeneration == token, self.loading else { return }
+            self.endMainLoad()
+            self.pageError = "连接超时，请检查服务器是否可达，或更换服务器地址后重试。"
+            view.stopLoading()
+            #if DEBUG
+            print("[GrooveboxServer] main-load timeout")
+            #endif
+        }
+    }
+
+    private func endMainLoad() {
+        loadTimeout?.cancel()
+        loadTimeout = nil
+        loadGeneration = UUID()
+        mainNavigation = nil
+        loading = false
+    }
+
+    private func isCurrent(_ view: WKWebView, navigation: WKNavigation?) -> Bool {
+        guard webView === view, let navigation, let mainNavigation else { return false }
+        return navigation === mainNavigation
     }
 
     private func external(_ url: URL) {
@@ -64,7 +112,7 @@ final class BrowserSession: NSObject, ObservableObject, WKNavigationDelegate, WK
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        guard let url = action.request.url, let server else { decisionHandler(.cancel); return }
+        guard self.webView === webView, let url = action.request.url, let server else { decisionHandler(.cancel); return }
         if server.containsBlob(url) {
             // WebKit supports synthesized blob WKDownloads. No base64 bridge,
             // injected script or native access to the page's credentials.
@@ -87,14 +135,14 @@ final class BrowserSession: NSObject, ObservableObject, WKNavigationDelegate, WK
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
                  decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-        guard let url = response.response.url, let server else { decisionHandler(.cancel); return }
+        guard self.webView === webView, let url = response.response.url, let server else { decisionHandler(.cancel); return }
         if !response.isForMainFrame, url.scheme?.lowercased() == "https", url.user == nil, url.password == nil {
             decisionHandler(response.canShowMIMEType ? .allow : .cancel)
             return
         }
         guard server.contains(url) || server.containsBlob(url) else { decisionHandler(.cancel); return }
         if response.isForMainFrame, let http = response.response as? HTTPURLResponse, http.statusCode >= 400 {
-            loading = false
+            endMainLoad()
             pageError = "服务器返回 HTTP \(http.statusCode)。请检查部署或更换服务器地址。"
             decisionHandler(.cancel)
         } else {
@@ -103,21 +151,49 @@ final class BrowserSession: NSObject, ObservableObject, WKNavigationDelegate, WK
         }
     }
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loading = false; pageError = nil }
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(error) }
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
-    private func failed(_ error: Error) {
-        guard (error as NSError).code != NSURLErrorCancelled else { return }
-        loading = false
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard self.webView === webView, let navigation else { return }
+        if !isCurrent(webView, navigation: navigation) { beginMainLoad(navigation, in: webView) }
+    }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard isCurrent(webView, navigation: navigation) else { return }
+        endMainLoad()
+        pageError = nil
+    }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        failed(error, in: webView, navigation: navigation)
+    }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        failed(error, in: webView, navigation: navigation)
+    }
+    private func failed(_ error: Error, in view: WKWebView, navigation: WKNavigation?) {
+        guard isCurrent(view, navigation: navigation) else { return }
+        let failure = error as NSError
+        #if DEBUG
+        print("[GrooveboxServer] main-load error: \(failure.domain) \(failure.code)")
+        #endif
+        // A replaced navigation may be normally cancelled. An unexpected cancel
+        // leaves its bounded timer active, so it cannot spin indefinitely.
+        guard !(failure.domain == NSURLErrorDomain && failure.code == NSURLErrorCancelled) else { return }
+        endMainLoad()
         pageError = error.localizedDescription
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        loading = false
+        guard self.webView === webView else { return }
+        endMainLoad()
         pageError = "播放器进程已停止，请点击重试。"
     }
     // Default TLS validation is retained. No certificate bypass or ATS exception.
-    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { download.delegate = self; loading = false }
-    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) { download.delegate = self; loading = false }
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        guard self.webView === webView else { return }
+        download.delegate = self
+        endMainLoad()
+    }
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        guard self.webView === webView else { return }
+        download.delegate = self
+        endMainLoad()
+    }
 
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
                   suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {

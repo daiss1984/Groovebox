@@ -2,9 +2,39 @@ import SwiftUI
 
 @main
 struct GrooveboxApp: App {
-    @StateObject private var session = BrowserSession()
+    @StateObject private var music = NativeMusicModel()
+    @State private var tab: MusicTab = .local
+    private enum MusicTab: Hashable { case local, baidu, server }
+
     var body: some Scene {
-        WindowGroup { PlayerScreen(session: session) }
+        WindowGroup {
+            TabView(selection: $tab) {
+                NativeMusicView(model: music)
+                    .tabItem { Label("本机音乐", systemImage: "music.note.house") }.tag(MusicTab.local)
+                BaiduNativeView { url, name in
+                    let track = try await music.importDownloadedFile(url, originalName: name)
+                    music.play(track)
+                }
+                .tabItem { Label("百度网盘", systemImage: "cloud") }.tag(MusicTab.baidu)
+                Group {
+                    // A saved server must not be contacted on a native-only launch.
+                    if tab == .server { OptionalServerTab() }
+                    else { Color.clear }
+                }
+                .tabItem { Label("服务器", systemImage: "server.rack") }.tag(MusicTab.server)
+            }
+            .onChange(of: tab) { _, newValue in
+                if newValue == .server { music.pause() }
+            }
+        }
+    }
+}
+
+private struct OptionalServerTab: View {
+    @StateObject private var session = BrowserSession()
+    var body: some View {
+        PlayerScreen(session: session)
+            .onDisappear { session.webView?.pauseAllMediaPlayback(completionHandler: nil) }
     }
 }
 
@@ -29,6 +59,9 @@ struct PlayerScreen: View {
                     if let error = session.pageError {
                         ContentUnavailableView {
                             Label("无法连接播放器", systemImage: "wifi.exclamationmark")
+                                .accessibilityElement(children: .combine)
+                                .accessibilityLabel("无法连接播放器")
+                                .accessibilityIdentifier("server-error-title")
                         } description: {
                             Text(error)
                         } actions: {

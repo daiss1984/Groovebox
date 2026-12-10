@@ -6,7 +6,11 @@ TEMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/groovebox-ios-check.XXXXXX")
 trap 'rm -rf "$TEMP_DIR"' EXIT HUP INT TERM
 swiftc Groovebox/ServerAddress.swift checks/AddressChecks.swift -o "$TEMP_DIR/address-checks"
 "$TEMP_DIR/address-checks"
-swiftc -frontend -parse Groovebox/GrooveboxApp.swift Groovebox/PlayerWebView.swift Groovebox/ServerAddress.swift GrooveboxUITests/ServerConfigurationTests.swift
+swiftc Groovebox/NativeMusicStore.swift checks/NativeMusicChecks.swift -o "$TEMP_DIR/native-music-checks"
+"$TEMP_DIR/native-music-checks"
+swiftc Groovebox/BaiduNativeClient.swift checks/BaiduNativeChecks.swift -o "$TEMP_DIR/baidu-native-checks"
+"$TEMP_DIR/baidu-native-checks"
+swiftc -frontend -parse Groovebox/*.swift GrooveboxUITests/*.swift
 plutil -lint Groovebox/PrivacyInfo.xcprivacy Groovebox/Info.plist Groovebox.xcodeproj/project.pbxproj
 python3 - <<'PY'
 import json, plistlib, struct, subprocess, xml.etree.ElementTree as ET
@@ -25,8 +29,10 @@ assert (Path('Groovebox')/o[privacy_ref]['path']).exists()
 assert privacy_ref in o['A30000000000000000000002']['children']
 assert any(o[b]['fileRef']==privacy_ref for b in o['A40000000000000000000002']['files'])
 privacy=plistlib.loads(Path('Groovebox/PrivacyInfo.xcprivacy').read_bytes())
-assert privacy=={'NSPrivacyAccessedAPITypes':[{'NSPrivacyAccessedAPIType':'NSPrivacyAccessedAPICategoryUserDefaults','NSPrivacyAccessedAPITypeReasons':['CA92.1']}]}
-print('PASS bundled privacy manifest: app-only UserDefaults reason CA92.1')
+assert {x['NSPrivacyAccessedAPIType']:x['NSPrivacyAccessedAPITypeReasons'] for x in privacy['NSPrivacyAccessedAPITypes']}=={
+ 'NSPrivacyAccessedAPICategoryUserDefaults':['CA92.1'],
+ 'NSPrivacyAccessedAPICategoryFileTimestamp':['C617.1','3B52.1']}
+print('PASS bundled privacy reasons: app settings, own-container and user-selected file metadata')
 info=plistlib.loads(Path('Groovebox/Info.plist').read_bytes());assert 'UIBackgroundModes' not in info and 'NSAppTransportSecurity' not in info
 scheme=ET.parse('Groovebox.xcodeproj/xcshareddata/xcschemes/Groovebox.xcscheme')
 test_target='B50000000000000000000001'

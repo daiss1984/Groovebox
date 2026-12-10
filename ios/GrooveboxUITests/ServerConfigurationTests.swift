@@ -6,6 +6,7 @@ final class ServerConfigurationTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
+        app.tabBars.buttons["服务器"].tap()
         let address = app.textFields["https://music.example.com/"]
         XCTAssertTrue(address.waitForExistence(timeout: 10), "Run on a fresh simulator; no server should be configured initially.")
 
@@ -14,14 +15,14 @@ final class ServerConfigurationTests: XCTestCase {
         let validation = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "请输入可从 iPhone 访问的 HTTPS 服务器根地址")).firstMatch
         XCTAssertTrue(validation.waitForExistence(timeout: 5))
         XCTAssertTrue(address.exists)
-        XCTAssertFalse(app.buttons["服务器"].exists)
+        XCTAssertFalse(app.buttons["本地下载"].exists)
         XCTAssertEqual(address.value as? String, "http://x/")
 
         replaceShortAddress(address, with: "https://u:p@x/")
         app.buttons["连接"].tap()
         XCTAssertTrue(validation.exists)
         XCTAssertTrue(address.exists)
-        XCTAssertFalse(app.buttons["服务器"].exists)
+        XCTAssertFalse(app.buttons["本地下载"].exists)
         XCTAssertEqual(address.value as? String, "https://u:p@x/")
 
         // Loopback port 1 is intentionally unavailable. No account, public server,
@@ -29,11 +30,13 @@ final class ServerConfigurationTests: XCTestCase {
         let unreachable = "https://127.0.0.1:1/"
         replaceShortAddress(address, with: unreachable)
         app.buttons["连接"].tap()
-        let failure = app.staticTexts["无法连接播放器"]
+        let failure = app.descendants(matching: .any)["server-error-title"]
         XCTAssertTrue(failure.waitForExistence(timeout: 30))
+        XCTAssertTrue(failure.label.contains("无法连接播放器"))
         XCTAssertTrue(app.buttons["重试"].isHittable)
         app.buttons["重试"].tap()
         XCTAssertTrue(failure.waitForExistence(timeout: 30))
+        XCTAssertTrue(failure.label.contains("无法连接播放器"))
         let change = app.buttons["更换服务器地址"]
         XCTAssertTrue(change.isHittable)
         change.tap()
@@ -44,7 +47,9 @@ final class ServerConfigurationTests: XCTestCase {
 
         app.terminate()
         app.launch()
+        app.tabBars.buttons["服务器"].tap()
         XCTAssertTrue(failure.waitForExistence(timeout: 30))
+        XCTAssertTrue(failure.label.contains("无法连接播放器"))
         app.buttons["更换服务器地址"].tap()
         XCTAssertTrue(address.waitForExistence(timeout: 5))
         XCTAssertEqual(address.value as? String, unreachable, "UserDefaults must survive process termination without resetting the server.")
