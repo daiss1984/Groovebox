@@ -2,6 +2,18 @@ import XCTest
 
 final class NativeMusicTests: XCTestCase {
     @MainActor
+    override func tearDownWithError() throws {
+        if (testRun?.failureCount ?? 0) > 0 {
+            let app = XCUIApplication()
+            print("[NativeMusicTests] Failure accessibility hierarchy:\n" + app.debugDescription)
+            let attachment = XCTAttachment(screenshot: app.screenshot())
+            attachment.name = "NativeMusic-failure"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+    }
+
+    @MainActor
     func testLocalPlaybackSearchRemovalAndRestartWithoutServer() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -42,6 +54,8 @@ final class NativeMusicTests: XCTestCase {
         let confirm = app.buttons["删除本App副本"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         confirm.tap()
+        let removed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in tracks.count == 0 }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 5), .completed, "Wait for the confirmation sheet and animated list deletion to finish.")
         XCTAssertEqual(tracks.count, 0)
         XCTAssertFalse(toggle.isEnabled)
         app.terminate()
