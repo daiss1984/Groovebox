@@ -1,5 +1,6 @@
 import {expect,test} from '@playwright/test';
 import {readFile} from 'node:fs/promises';
+import {parseM3u} from '../public/m3u.js';
 
 const panel = page => page.locator('#download-task-panel');
 const panelButton = (page, action) => panel(page).locator(`[data-action="${action}"]`);
@@ -58,7 +59,13 @@ for(const width of [1440,390]){
   expect(run.calls.filter(id=>id==='2')).toHaveLength(2);
   const promise=page.waitForEvent('download');await save.click();const download=await promise;
   expect(download.suggestedFilename()).toBe('跨页面下载测试歌单.zip');
-  expect(archiveEntries(await readFile(await download.path()))).toEqual(new Map([['Task Song 1.m4a',run.bytes],['Task Song 2.m4a',run.bytes]]));
+  const files=archiveEntries(await readFile(await download.path()));
+  expect([...files.keys()]).toEqual(['Task Song 1.m4a','Task Song 2.m4a','跨页面下载测试歌单.m3u8']);
+  expect(files.get('Task Song 1.m4a')).toEqual(run.bytes);
+  expect(files.get('Task Song 2.m4a')).toEqual(run.bytes);
+  const portable=parseM3u(files.get('跨页面下载测试歌单.m3u8'),'跨页面下载测试歌单.m3u8');
+  expect(portable.portable).toBe(true);
+  expect(portable.entries.map(entry=>decodeURIComponent(entry.path.slice(2)))).toEqual(['Task Song 1.m4a','Task Song 2.m4a']);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   const box=await panel(page).boundingBox();expect(box.x).toBeGreaterThanOrEqual(0);expect(box.x+box.width).toBeLessThanOrEqual(width);
  });

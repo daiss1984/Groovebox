@@ -65,6 +65,7 @@ const requestHandlers = [baidu, gdrive, onedrive, dropbox, box, pcloud, aliyundr
 const mime = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.jpg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.m4a': 'audio/mp4',
 };
 const host = process.env.HOST || '127.0.0.1';

@@ -36,6 +36,7 @@ export function parseM3u(input, filename) {
   if (text.includes('\0')) throw new M3uError('encoding');
   const entries = [];
   let name;
+  let portable = false;
   let detail = '';
   let artist = '';
   for (const source of text.split(/\r\n|\n|\r/)) {
@@ -43,6 +44,7 @@ export function parseM3u(input, filename) {
     if (!line) continue;
     if (line.startsWith('#')) {
       if (/^#EXT-X-/i.test(line)) throw new M3uError('stream');
+      if (line === '#GROOVEBOX-PLAYLIST:1') portable = true;
       name ||= safeTitle(/^#PLAYLIST:\s*(.+)$/i.exec(line)?.[1] || '');
       detail = /^#EXTINF:[^,]*,(.*)$/i.exec(line)?.[1]?.trim() ?? detail;
       artist = /^#EXTART:\s*(.*)$/i.exec(line)?.[1]?.trim() ?? artist;
@@ -53,7 +55,7 @@ export function parseM3u(input, filename) {
     detail = '';
     artist = '';
   }
-  return { name: name || safeTitle(basename(filename).replace(/\.m3u8?$/i, '')), entries };
+  return { name: name || safeTitle(basename(filename).replace(/\.m3u8?$/i, '')), entries, ...(portable && { portable: true }) };
 }
 
 function normalizedPath(path) {
@@ -78,6 +80,17 @@ function localPath(value) {
     } catch { return ''; }
   } else if (/^[/\\]{2}/.test(path) || (/^[a-z][a-z\d+.-]*:/i.test(path) && !/^[a-z]:[/\\]/i.test(path))) return '';
   return normalizedPath(path);
+}
+
+function portablePath(value) {
+  if (typeof value !== 'string' || value.length > 4096 || !value.startsWith('./')) return '';
+  const encoded = value.slice(2);
+  if (!encoded || /[/\\#?\s]/u.test(encoded) || /%(?:2f|5c|00)/i.test(encoded)) return '';
+  try {
+    const name = decodeURIComponent(encoded).normalize('NFC');
+    if (!name || name === '.' || name === '..' || /[/:\\\x00-\x1f\x7f-\x9f]/u.test(name)) return '';
+    return name;
+  } catch { return ''; }
 }
 
 function suffixLength(left, right) {
@@ -130,7 +143,8 @@ function remoteLocation(value, origin, upstream = false) {
   } catch { /* Invalid URL. */ }
 }
 
-export function matchM3u(entries, catalog, origin) {
+export function matchM3u(entries, catalog, origin, options = {}) {
+  const portable = options?.portable === true;
   const filenames = new Map();
   const locations = new Map();
   const tags = new Map();
@@ -139,6 +153,7 @@ export function matchM3u(entries, catalog, origin) {
     map.set(key, map.has(key) && map.get(key) !== id ? null : id);
   }
   for (const track of catalog) {
+    if (portable && track.provider !== 'local') continue;
     let filePath;
     if (validCloudTrack(track)) {
       indexUnique(locations, remoteLocation(track.src, origin), track.id);
@@ -164,23 +179,23 @@ export function matchM3u(entries, catalog, origin) {
   const trackIds = [];
   const seen = new Set();
   for (const entry of entries) {
-    const reference = remoteLocation(entry.path, origin);
+    const reference = portable ? undefined : remoteLocation(entry.path, origin);
     let id;
     if (reference) {
       const key = locations.has(reference) ? reference : remoteLocation(entry.path, origin, true);
       id = locations.get(key);
     } else {
-      const path = localPath(entry.path);
+      const path = portable ? portablePath(entry.path) : localPath(entry.path);
       if (path) {
         const candidates = filenames.get(fold(basename(path))) || [];
         if (candidates.length) id = identify(path, entry.detail, entry.artist, candidates)?.track.id;
-        else {
+        else if (!portable) {
           const tagged = entryTags(entry.detail, entry.artist);
           id = tags.get(tagKey(tagged?.artist, tagged?.title));
         }
       }
     }
-    if (!id || seen.has(id)) continue;
+    if (!id || (!portable && seen.has(id))) continue;
     seen.add(id);
     trackIds.push(id);
   }

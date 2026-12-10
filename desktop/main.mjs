@@ -8,6 +8,7 @@ const host = '127.0.0.1';
 const defaultPort = 15187;
 let origin;
 let playerWindow;
+let quitting = false;
 
 async function startServer() {
   const dataDirectory = join(app.getPath('userData'), 'server');
@@ -62,6 +63,12 @@ async function openPlayer() {
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
   playerWindow = window;
+  window.on('close', event => {
+    if (process.platform === 'darwin' && !quitting) {
+      event.preventDefault();
+      window.hide();
+    }
+  });
   window.once('closed', () => { playerWindow = undefined; });
   window.once('ready-to-show', () => window.show());
 
@@ -92,8 +99,9 @@ app.setName('Groovebox');
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  // On macOS, closing the window keeps the Dock application and private server alive.
-  // Explicit Quit still exits and releases the private server normally.
+  app.on('before-quit', () => { quitting = true; });
+  // macOS window-close hides the renderer so playback and downloads can continue.
+  // Explicit Quit permits the window to close and releases the private server.
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();
   });

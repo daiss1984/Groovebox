@@ -983,6 +983,14 @@ async function mutateEmbyPlaylist(fetchImpl, source, path, input, options) {
     const result = parseJson(await requestData(fetchImpl, source, endpoint, { ...options, method: 'POST' }));
     const id = typeof result?.Id === 'string' || Number.isSafeInteger(result?.Id) ? String(result.Id) : '';
     if (!/^[\w-]{1,128}$/.test(id)) throw new SourceError(502, 'Emby 未返回已创建的歌单');
+    if (!source.embyServerId) {
+      try {
+        const info = parseJson(await requestData(fetchImpl, source, 'System/Info/Public', options));
+        source.embyServerId = text(info?.Id, 128);
+      } catch (error) {
+        if (!(error instanceof SourceError)) throw error;
+      }
+    }
     const [playlist] = emitItems(source, [{
       key: 'folder:' + id, name: text(result.Name, 80).trim() || name, folder: true,
       location: { action: 'getPlaylist', id, serverId: source.embyServerId },
@@ -1855,8 +1863,10 @@ export function createSourcesHandler({ fetchImpl = globalThis.fetch, sessionDire
   function storeSession(sid, session, sources = session.sources, embyHints = session.embyAudioPlaylists) {
     if (!store) return;
     try {
-      if (!sources.size) store.remove(sid);
-      else store.write(sid, { expires: session.expires, sources: [...sources.values()].map(source => snapshotSource(source, embyHints)) }, now());
+      const detachedEmbyHints = [...embyHints].filter(hint => !sources.has(embyHintOwner(hint)));
+      if (!sources.size && !detachedEmbyHints.length) store.remove(sid);
+      else store.write(sid, { expires: session.expires, sources: [...sources.values()].map(source => snapshotSource(source, embyHints)),
+        ...(detachedEmbyHints.length > 0 && { detachedEmbyHints }) }, now());
     } catch { throw storageError(); }
   }
 
@@ -1891,8 +1901,10 @@ export function createSourcesHandler({ fetchImpl = globalThis.fetch, sessionDire
       }
       if (snapshot?.expires > time) {
         try {
-          if (!Array.isArray(snapshot.sources) || !snapshot.sources.length || snapshot.sources.length > 30) invalidSourceSession();
-          session = { expires: snapshot.expires, sources: new Map(), embyAudioPlaylists: new Set(), revision: 0 };
+          const detached = snapshot.detachedEmbyHints ?? [];
+          if (!Array.isArray(snapshot.sources) || snapshot.sources.length > 30 || !Array.isArray(detached) ||
+              detached.length > 1024 || !detached.every(embyHintOwner) || (!snapshot.sources.length && !detached.length)) invalidSourceSession();
+          session = { expires: snapshot.expires, sources: new Map(), embyAudioPlaylists: new Set(detached), revision: 0 };
           for (const record of snapshot.sources) {
             const source = hydrateSource(record);
             if (session.sources.has(source.id)) invalidSourceSession();
@@ -1966,21 +1978,36 @@ export function createSourcesHandler({ fetchImpl = globalThis.fetch, sessionDire
     if (session?.sources.size >= 30 && !session.sources.has(source.id)) {
       throw new SourceError(409, '当前会话已连接过多来源');
     }
-    const newSession = !session;
+    if (session) {
+      if (sessions.get(sid) !== session || session.expires <= time) throw staleSource();
+      if (session.revision !== revision) throw new SourceError(409, '媒体来源在连接过程中发生了变化，请重试。');
+    }
+    // An empty registry retains only classification hints. Rotate its cookie
+    // before attaching a freshly authenticated provider to it.
+    const previousId = store && session && !session.sources.size && session.embyAudioPlaylists.size ? sid : undefined;
+    const newSession = !session || Boolean(previousId);
     if (newSession) {
       for (const [id, stored] of sessions) if (stored.expires <= time) sessions.delete(id);
-      if (sessions.size >= 256) throw new SourceError(503, '媒体连接会话已满');
-      session = { expires: time + sessionLife, sources: new Map(), embyAudioPlaylists: new Set(), revision: 0 };
+      if (!previousId && sessions.size >= 256) throw new SourceError(503, '媒体连接会话已满');
+      session = { expires: session?.expires ?? time + sessionLife, sources: new Map(),
+        embyAudioPlaylists: new Set(session?.embyAudioPlaylists), revision: 0 };
       sid = randomBytes(32).toString('base64url');
-    } else if (sessions.get(sid) !== session || session.expires <= time) throw staleSource();
-    else if (session.revision !== revision) throw new SourceError(409, '媒体来源在连接过程中发生了变化，请重试。');
+    }
     storeSession(sid, session, new Map(session.sources).set(source.id, source));
+    if (previousId) {
+      try { store?.remove(previousId); }
+      catch {
+        try { store?.remove(sid); } catch { /* The rotated cookie has not been published. */ }
+        throw storageError();
+      }
+      sessions.delete(previousId);
+    }
     bindSource(sid, session, source);
     session.sources.set(source.id, source);
     session.revision++;
     if (newSession) {
       sessions.set(sid, session);
-      res.setHeader('Set-Cookie', sessionCookie(req, sid, sessionLife / 1000));
+      res.setHeader('Set-Cookie', sessionCookie(req, sid, Math.ceil((session.expires - time) / 1000)));
     }
     return publicSource(source);
   }
@@ -2052,12 +2079,10 @@ export function createSourcesHandler({ fetchImpl = globalThis.fetch, sessionDire
         if (!action && req.method === 'DELETE') {
           const remaining = new Map(session.sources);
           remaining.delete(sourceId);
-          const hints = store && source.type === 'emby' ? replaceSourceHints(session, sourceId, []) : undefined;
-          storeSession(sid, session, remaining, hints);
+          storeSession(sid, session, remaining);
           session.sources.delete(sourceId);
-          if (hints) applyHints(session, hints);
           session.revision++;
-          if (store && !remaining.size) {
+          if (store && !remaining.size && !session.embyAudioPlaylists.size) {
             sessions.delete(sid);
             res.setHeader('Set-Cookie', sessionCookie(req, '', 0));
           }

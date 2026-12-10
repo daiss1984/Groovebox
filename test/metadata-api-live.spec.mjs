@@ -509,8 +509,10 @@ test('supersedes a held status read on a peer update and discovers a new externa
     await openLyrics(page, title, artist);
     await expect(lyric(page, restartedLine)).toBeVisible();
     await expect(lyric(page, peerLine)).toHaveCount(0);
-    const saved = await page.evaluate(key => JSON.parse(localStorage.getItem(key)).onlineLyrics, stateKey);
-    expect(saved.some(([, lines, , source]) => lines.some(line => line.text === restartedLine) && source?.revision === externalStatus.lyrics.revision)).toBe(true);
+    await expect.poll(() => page.evaluate(({ key, line, revision }) => {
+      const saved = JSON.parse(localStorage.getItem(key))?.onlineLyrics ?? [];
+      return saved.some(([, lines, , source]) => lines.some(entry => entry.text === line) && source?.revision === revision);
+    }, { key: stateKey, line: restartedLine, revision: externalStatus.lyrics.revision })).toBe(true);
   } finally {
     release.resolve();
     await editor?.close();

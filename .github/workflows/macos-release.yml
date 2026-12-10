@@ -1,0 +1,42 @@
+name: Build macOS 1.0.5
+
+on:
+  push:
+    branches: [codex/macos-release-1.0.5]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Check the release source
+        run: |
+          node -e "if (require('./package.json').version !== '1.0.5') process.exit(1)"
+          npm test
+      - name: Build Apple Silicon DMG
+        run: npm run package:mac -- arm64
+      - name: Verify image and create checksum
+        run: |
+          hdiutil verify dist/macos/Groovebox-1.0.5-macOS-arm64.dmg
+          cd dist/macos
+          shasum -a 256 Groovebox-1.0.5-macOS-arm64.dmg > Groovebox-1.0.5-SHA256.txt
+      - name: Upload a draft release for installation verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v1.0.5 \
+            dist/macos/Groovebox-1.0.5-macOS-arm64.dmg \
+            dist/macos/Groovebox-1.0.5-SHA256.txt \
+            --target "$GITHUB_SHA" --draft \
+            --title 'Groovebox 1.0.5 · macOS Apple Silicon' \
+            --notes-file .github/release-notes/v1.0.5.md

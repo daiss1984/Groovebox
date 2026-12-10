@@ -82,3 +82,29 @@ test('a stale download cannot pin a replacement cached after deletion, while a n
  });
  expect(result).toEqual({stale:'offline-cache-track-removed',prior:'automatic',pinned:true,after:'pinned'});
 });
+
+test('captures a whole-job deletion snapshot in one read-only transaction without adopting later deletes',async({page})=>{
+ await page.goto('/assets/cover-1.jpg');
+ const result=await page.evaluate(async()=>{
+  const cache=await import('/offline.js');
+  await cache.removeOffline('previously-deleted');
+  const prior=await cache.offlineTrackDeletionToken('previously-deleted');
+  const original=IDBDatabase.prototype.transaction;
+  const transactions=[];
+  let snapshot;
+  IDBDatabase.prototype.transaction=function(names,mode,...options){transactions.push({names,mode});return original.call(this,names,mode,...options);};
+  try{snapshot=await cache.offlineTrackDeletionTokens(['previously-deleted','future-track','untouched']);}
+  finally{IDBDatabase.prototype.transaction=original;}
+  await cache.removeOffline('future-track');
+  const after=await cache.offlineTrackDeletionTokens(snapshot.keys());
+  const stale=await cache.saveOfflineTrack({id:'future-track'},new Blob(['old queued work'],{type:'audio/mpeg'}),{deletionToken:snapshot.get('future-track')}).then(()=>null,error=>error.code);
+  return {transactions,prior,snapshot:[...snapshot],after:[...after],stale};
+ });
+ expect(result.transactions).toEqual([{names:'cache-policy',mode:'readonly'}]);
+ expect(result.prior).toMatch(/^[a-f\d-]{36}$/);
+ expect(result.snapshot).toEqual([['previously-deleted',result.prior],['future-track',''],['untouched','']]);
+ expect(result.after[0]).toEqual(['previously-deleted',result.prior]);
+ expect(result.after[1][1]).not.toBe('');
+ expect(result.after[2]).toEqual(['untouched','']);
+ expect(result.stale).toBe('offline-cache-track-removed');
+});

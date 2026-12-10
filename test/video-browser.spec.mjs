@@ -70,7 +70,12 @@ test('separates cloud folders and video files from music playback', async ({ pag
   const initialMusic = await page.locator('#player-title').textContent();
   await browser.getByRole('button', { name: '旅行.mp4', exact: true }).click();
   const panel = page.locator('#cloud-video-panel');
+  const nativeControls = panel.getByRole('button', { name: '浏览器视频控件' });
+  await expect(panel.getByRole('slider', { name: '播放进度' })).toBeDisabled();
+  await nativeControls.click();
   await expect(panel.locator('video')).toHaveAttribute('controls', '');
+  await nativeControls.click();
+  await expect(panel.locator('video')).not.toHaveAttribute('controls');
   await expect(panel.locator('video')).toHaveAttribute('src', base + '/stream?id=video1');
   await expect(panel.getByRole('status')).toContainText('无法播放此视频');
   await expect(page.locator('#player-title')).toHaveText(initialMusic);

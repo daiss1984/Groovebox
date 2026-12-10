@@ -206,7 +206,8 @@ test('keeps the player usable while an older tab holds the offline database open
       opening.onsuccess = () => { window.fixtureOfflineV1 = opening.result; resolve(); };
     }));
     await page.goto('/#offline');
-    await expect(page.locator('#toast')).toHaveText('浏览器无法打开离线歌曲存储。');
+    const blocked = page.locator('[data-offline-storage-blocked]');
+    await expect(blocked).toContainText('离线存储被旧标签页占用，请关闭旧页面后刷新。');
     await page.locator('#sidebar [data-nav=songs]').press('Enter');
     await expect(page.getByRole('heading', { name: '全部歌曲', exact: true })).toBeVisible();
   } finally {
@@ -217,5 +218,5 @@ test('keeps the player usable while an older tab holds the offline database open
     const opening = indexedDB.open('groovebox.offline');
     opening.onerror = () => reject(opening.error);
     opening.onsuccess = () => { resolve(opening.result.version); opening.result.close(); };
-  }))).toBe(3);
+  }))).toBe(5);
 });

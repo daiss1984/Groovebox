@@ -104,7 +104,10 @@ export function createSourceSessionStore(directory, secret) {
       if (!Number.isSafeInteger(entry?.expires) || entry.expires <= now || entry.expires > now + sessionLife ||
           !Array.isArray(entry.sources) || entry.sources.length > 30) throw new SourceSessionStoreError('invalid');
       let value;
-      try { value = Buffer.from(JSON.stringify({ version: 1, expires: entry.expires, sources: entry.sources }), 'utf8'); }
+      try {
+        value = Buffer.from(JSON.stringify({ version: 1, expires: entry.expires, sources: entry.sources,
+          detachedEmbyHints: entry.detachedEmbyHints }), 'utf8');
+      }
       catch { throw new SourceSessionStoreError('invalid'); }
       const bundleSize = value.byteLength + format.byteLength + 28;
       if (bundleSize > maxFileSize) throw new SourceSessionStoreError('limit');

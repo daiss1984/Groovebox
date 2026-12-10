@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
+import { parseM3u } from '../public/m3u.js';
 
 const dialog = page => page.getByRole('dialog');
 const track = (page, name) => page.locator('#content tr').filter({ has: page.getByRole('button', { name }) });
@@ -37,6 +38,16 @@ function archivedAudio(zip) {
   }
   expect(zip.readUInt32LE(cursor)).toBe(0x02014b50);
   return entries;
+}
+
+function expectOriginalsAndManifest(files, originals, playlist) {
+  const manifestName = playlist + '.m3u8';
+  expect([...files.keys()]).toEqual([...originals.keys(), manifestName]);
+  for (const [name, bytes] of originals) expect(files.get(name)).toEqual(bytes);
+  const manifest = files.get(manifestName);
+  expect(manifest.toString('utf8')).toContain('#GROOVEBOX-PLAYLIST:1');
+  expect(parseM3u(manifest, manifestName).entries.map(entry => decodeURIComponent(entry.path.slice(2))))
+    .toEqual([...originals.keys()]);
 }
 
 async function addToPlaylist(row, playlist) {
@@ -94,10 +105,10 @@ test('saves a real playlist ZIP containing local originals and cached Baidu audi
   await expect(save).toBeVisible();
   const [download] = await Promise.all([page.waitForEvent('download'), save.click()]);
   expect(download.suggestedFilename()).toBe(playlist + '.zip');
-  expect(archivedAudio(await readFile(await download.path()))).toEqual(new Map([
+  expectOriginalsAndManifest(archivedAudio(await readFile(await download.path())), new Map([
     [localName, localBytes],
     [cloudName, cloudBytes],
-  ]));
+  ]), playlist);
   expect(streamRequests).toBe(1);
 });
 
@@ -152,7 +163,7 @@ test('cancels a pending playlist ZIP and can retry after a provider failure', as
     await prepare.click();
     await expect(save).toBeVisible();
     const [download] = await Promise.all([page.waitForEvent('download'), save.click()]);
-    expect(archivedAudio(await readFile(await download.path()))).toEqual(new Map([['重试音频.wav', recording]]));
+    expectOriginalsAndManifest(archivedAudio(await readFile(await download.path())), new Map([['重试音频.wav', recording]]), name);
     await page.unroute('**' + cover);
     await page.locator('#sidebar [data-nav=offline]').press('Enter');
     await page.reload();

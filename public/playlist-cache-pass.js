@@ -14,6 +14,30 @@ function marker(generation, id) {
   return playlistCachePassMarkerPrefix + generation + ':' + id;
 }
 
+function storageKeys(storage) {
+  const observed = new Set();
+  let previous;
+  // Another tab can prune an earlier key and shift every remaining index.
+  // Parse key strings only after enumeration; never trust one indexed pass.
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const count = storage.length;
+    const keys = [];
+    for (let index = 0; index < count; index++) {
+      const key = storage.key(index);
+      if (typeof key !== 'string') continue;
+      keys.push(key);
+      observed.add(key);
+    }
+    const complete = storage.length === count && keys.length === count && new Set(keys).size === count &&
+      keys.every(key => storage.getItem(key) !== null);
+    if (complete && previous?.length === keys.length && keys.every((key, index) => key === previous[index])) return keys;
+    previous = complete ? keys : undefined;
+  }
+  // Under continuous churn, retain every observed key rather than dropping an
+  // attempt that was shifted out of the last pass. Current values are read below.
+  return [...observed];
+}
+
 function legacyIds(storage, generation) {
   try {
     const previous = JSON.parse(storage.getItem(legacyKey));
@@ -31,8 +55,7 @@ export function readPlaylistCachePass(generation, storage) {
   const obsolete = [];
   try {
     storage ??= globalThis.localStorage;
-    for (let index = 0, count = storage.length; index < count; index++) {
-      const key = storage.key(index);
+    for (const key of storageKeys(storage)) {
       if (!key?.startsWith(playlistCachePassMarkerPrefix)) continue;
       const legacy = key.startsWith(legacyPrefix);
       const suffix = key.slice((legacy ? legacyPrefix : playlistCachePassMarkerPrefix).length);

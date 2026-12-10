@@ -8,6 +8,7 @@ test('adds a local file to Videos, reopens it after reload, and removes the save
   // This fixture checks that the saved player receives the imported bytes. Actual frame decoding is covered by the seek test.
   const buffer = Buffer.from('local video copy fixture');
   const play = savedVideoAction(page, 'play-saved-video');
+  await page.addInitScript(() => Object.defineProperty(document, 'fullscreenEnabled', { value: false }));
   await page.goto('/#videos');
   await page.locator('#import-video-files').setInputFiles({ name, mimeType: 'video/mp4', buffer });
   await expect(play).toContainText(name);
@@ -19,6 +20,13 @@ test('adds a local file to Videos, reopens it after reload, and removes the save
   await expect(video).toHaveAttribute('src', /^blob:/);
   const bytes = await video.evaluate(async element => (await fetch(element.src)).text());
   expect(bytes).toBe(buffer.toString());
+  const src = await video.getAttribute('src');
+  const panel = page.locator('#cloud-video-panel');
+  await panel.getByRole('button', { name: '视频全屏' }).click();
+  await expect(panel).toHaveAttribute('data-video-theater', '');
+  await panel.getByRole('button', { name: '退出视频全屏' }).click();
+  await expect(panel).not.toHaveAttribute('data-video-theater');
+  await expect(video).toHaveAttribute('src', src);
 
   await savedVideoAction(page, 'remove-saved-video').click();
   await expect(play).toHaveCount(0);

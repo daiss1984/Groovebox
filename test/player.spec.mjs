@@ -292,8 +292,13 @@ test('automatically advances at track end and honors single-track repeat', async
   await page.locator('#repeat').click();
   await page.locator('#repeat').click();
   await expect(page.locator('#repeat')).toHaveAttribute('title', '单曲循环');
-  await expect.poll(async () => (await audioState(page)).time).toBeGreaterThan(1);
-  await expect.poll(async () => (await audioState(page)).time).toBeLessThan(0.9);
+  const audio = page.locator('#audio');
+  await audio.evaluate(element => {
+    element.addEventListener('ended', () => {
+      element.addEventListener('playing', () => { element.dataset.repeatRestarted = 'true'; }, { once: true });
+    }, { once: true });
+  });
+  await expect(audio).toHaveAttribute('data-repeat-restarted', 'true');
   await expect(title(page)).toHaveText('第二首');
   await expect.poll(async () => (await audioState(page)).paused).toBe(false);
 });

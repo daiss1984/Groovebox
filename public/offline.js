@@ -10,7 +10,8 @@ const coverTable = 'folder-covers';
 const entryTable = 'cache-entries';
 const policyTable = 'cache-policy';
 const policyKey = 'audio';
-const deletionKey = id => 'track-deletion:' + id;
+const deletionPrefix = 'track-deletion:';
+const deletionKey = id => deletionPrefix + id;
 const media = new Map();
 const retiredMedia = new Set();
 const storedEntries = new Map();
@@ -45,7 +46,10 @@ function upgradeCache(connection, transaction, hasOldAudio) {
 
 function database() {
   databasePromise ??= new Promise((resolve, reject) => {
-    const open = indexedDB.open('groovebox.offline', 3);
+    // The schema stays unchanged. The version fence closes older writers that
+    // cannot honor deletion tokens or independent cache intent. This protocol-only
+    // v5 fence leaves stores and original audio unchanged; older writers fail safely.
+    const open = indexedDB.open('groovebox.offline', 5);
     let blocked = false;
     open.onupgradeneeded = event => {
       if (event.oldVersion < 1) open.result.createObjectStore('audio', { keyPath: 'id' });
@@ -61,7 +65,8 @@ function database() {
     };
     open.onblocked = () => {
       blocked = true;
-      reject(new DOMException('Offline music storage upgrade is blocked by another tab.', 'InvalidStateError'));
+      reject(Object.assign(new DOMException('Offline music storage upgrade is blocked by another tab.', 'InvalidStateError'),
+        { offlineStorageBlocked: true }));
     };
     open.onerror = () => reject(open.error);
   }).catch(error => {
@@ -155,6 +160,21 @@ export async function offlineCacheGeneration() {
 // Capture before a download begins; never refresh this token while committing its result.
 export async function offlineTrackDeletionToken(id) {
   return (await store('readonly', entries => entries.get(deletionKey(id)), policyTable)) ?? '';
+}
+export async function offlineTrackDeletionTokens(ids) {
+  const tokens = new Map(Array.from(ids, id => [id, '']));
+  let keys;
+  const range = IDBKeyRange.bound(deletionPrefix, 'track-deletion;', false, true);
+  const values = await store('readonly', entries => {
+    const keyRequest = entries.getAllKeys(range);
+    keyRequest.onsuccess = () => { keys = keyRequest.result; };
+    return entries.getAll(range);
+  }, policyTable);
+  for (const [index, key] of keys.entries()) {
+    const id = key.slice(deletionPrefix.length);
+    if (tokens.has(id)) tokens.set(id, values[index]);
+  }
+  return tokens;
 }
 function checkTrackDeletion(actual, expected) {
   if (expected !== undefined && actual !== expected) throw new OfflineCachePolicyError('offline-cache-track-removed');

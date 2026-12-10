@@ -387,6 +387,61 @@ test('restores acknowledged Emby reporting without resending start and keeps con
   assert.equal(reporting.length, 3);
 });
 
+test('remembers only confirmed Emby audio playlist types after disconnect, restart and reauthentication', async t => {
+  const env = await harness(t);
+  const fallback = embyOrJellyfin('emby');
+  const emptyAudio = '56789';
+  const emptyVideo = '56800';
+  const otherUser = '3'.repeat(32);
+  let server = 'fixture-server';
+  const fetchImpl = (url, options) => {
+    const path = url.pathname.slice('/music/'.length);
+    if (path === 'Users/AuthenticateByName') {
+      const name = JSON.parse(options.body).Username;
+      return Response.json({ AccessToken: 'fixture-access-token', User: { Id: name === 'other' ? otherUser : user }, ServerId: server });
+    }
+    if (path === 'Playlists' && options.method === 'POST') return Response.json({ Id: emptyAudio });
+    if (path === 'System/Info/Public') return Response.json({ Id: server });
+    if (path.startsWith('Playlists/') && path.endsWith('/Items')) return Response.json({ Items: [], TotalRecordCount: 0 });
+    if (url.searchParams.get('IncludeItemTypes') === 'Playlist') return Response.json({ Items: [
+      { Id: emptyAudio, Name: 'Audio playlist', Type: 'Playlist', ServerId: server },
+      { Id: emptyVideo, Name: 'Video playlist', Type: 'Playlist', ServerId: server },
+    ], TotalRecordCount: 2 });
+    if (path === 'Users/' + otherUser + '/Items') return Response.json({ Items: [], TotalRecordCount: 0 });
+    return fallback(url, options);
+  };
+  let app = await env.start(fetchImpl);
+  const { source, cookie } = await connect(app, 'emby', { token: 'fixture-access-token', userId: user });
+  const [track] = await list(app, cookie, source);
+  await responseJson(await app.request(api + '/' + source.id + '/playlist?path=playlists', cookie, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'create', name: 'Audio playlist' }),
+  }), 201);
+  const disconnect = (entry, session) => app.request(api + '/' + entry.id, session, { method: 'DELETE' });
+  await responseJson(await disconnect(source, cookie));
+  assert.equal((await app.request(track.streamUrl, cookie)).status, 404);
+  const detached = createSourceSessionStore(env.sessionDirectory, env.sessionKey).read(cookie.split('=')[1], Date.now());
+  assert.deepEqual(detached.sources, []);
+  assert.deepEqual(detached.detachedEmbyHints.map(hint => JSON.parse(hint)), [[source.id, 'fixture-server', emptyAudio]]);
+  await app.stop();
+
+  app = await env.start(fetchImpl);
+  assert.deepEqual(await responseJson(await app.request(api, cookie)), { sources: [] });
+  const other = await connect(app, 'emby', { username: 'other' }, cookie);
+  assert.notEqual(other.cookie, cookie);
+  assert.deepEqual(await list(app, other.cookie, other.source, 'playlists'), []);
+  assert.deepEqual(await responseJson(await app.request(api, cookie)), { sources: [] });
+  const independent = await connect(app, 'emby');
+  assert.deepEqual(await list(app, independent.cookie, independent.source, 'playlists'), []);
+  server = 'replacement-server';
+  const replacement = await connect(app, 'emby', {}, other.cookie);
+  assert.deepEqual(await list(app, replacement.cookie, replacement.source, 'playlists'), []);
+  server = 'fixture-server';
+  const reconnected = await connect(app, 'emby', {}, other.cookie);
+  assert.equal(reconnected.source.id, source.id);
+  assert.deepEqual((await list(app, reconnected.cookie, reconnected.source, 'playlists')).map(item => item.name), ['Audio playlist']);
+});
+
 test('rejects an authenticated index snapshot with a media endpoint outside the provider base', async t => {
   const env = await harness(t);
   let hits = 0;

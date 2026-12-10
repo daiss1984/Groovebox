@@ -5,6 +5,30 @@ const maxArchiveBytes = 0xfffffffe;
 const endRecordSize = 22;
 const utf8 = 0x0800;
 const dosDate = 0x0021; // 1980-01-01, the first valid DOS date.
+const maxPlaylistEntries = 10_000;
+const maxPlaylistBytes = 1024 * 1024;
+
+const playlistText = value => (typeof value === 'string' ? value : '').normalize('NFC')
+  .replace(/[\x00-\x1f\x7f-\x9f]/g, '').trim();
+const manifestError = (Type, code, message) => Object.assign(new Type(message), { code });
+
+function archivePlaylist(options, files) {
+  const lines = ['#EXTM3U\n', '#GROOVEBOX-PLAYLIST:1\n', '#PLAYLIST:' + playlistText(options.name || 'playlist') + '\n'];
+  let size = lines.reduce((bytes, line) => bytes + encoder.encode(line).byteLength, 0);
+  if (size > maxPlaylistBytes) throw manifestError(RangeError, 'playlist-manifest-size-limit', 'M3U8 歌单超过 1 MiB 大小上限。');
+  for (const id of options.order) {
+    const file = files.get(id);
+    if (!file) throw manifestError(RangeError, 'playlist-manifest-missing-audio', 'M3U8 歌单引用了不存在的音频。');
+    const duration = Number.isFinite(file.duration) && file.duration >= 0 ? file.duration : -1;
+    const title = playlistText(file.title) || file.name;
+    const artist = playlistText(file.artist);
+    const line = '#EXTINF:' + duration + ',' + (artist ? artist + ' - ' : '') + title + '\n./' + encodeURIComponent(file.name) + '\n';
+    size += encoder.encode(line).byteLength;
+    if (size > maxPlaylistBytes) throw manifestError(RangeError, 'playlist-manifest-size-limit', 'M3U8 歌单超过 1 MiB 大小上限。');
+    lines.push(line);
+  }
+  return new Blob(lines, { type: 'audio/x-mpegurl;charset=utf-8' });
+}
 
 const crcTable = Uint32Array.from({ length: 256 }, (_, index) => {
   let crc = index;
@@ -129,41 +153,62 @@ function endRecord(count, size, offset) {
 
 // Packs original bytes as stored entries. Keep each audio file as a Blob part so
 // calculating its checksum never requires materializing a buffer for the archive.
-export async function buildPlaylistArchive(entries, { signal, onProgress, onEntryProgress } = {}) {
+export async function buildPlaylistArchive(entries, { signal, onProgress, onEntryProgress, playlist } = {}) {
   signal?.throwIfAborted();
+  const includePlaylist = playlist !== undefined;
+  if (includePlaylist && (!playlist || typeof playlist !== 'object' || Array.isArray(playlist) ||
+      (playlist.name !== undefined && typeof playlist.name !== 'string') || !Array.isArray(playlist.order) ||
+      playlist.order.some(id => typeof id !== 'string' || !id))) throw manifestError(TypeError, 'playlist-manifest-invalid-options', 'M3U8 歌单参数无效。');
+  if (includePlaylist && playlist.order.length > maxPlaylistEntries) throw manifestError(RangeError, 'playlist-manifest-entry-limit', 'M3U8 歌单最多可包含 10,000 首歌曲。');
+  if (includePlaylist) playlist = { name: playlist.name, order: playlist.order.slice() };
   const data = [];
   const central = [];
   const used = new Set();
   const nextNumbers = new Map();
+  const files = new Map();
+  const audioLimit = maxEntries - Number(includePlaylist);
   const total = Array.isArray(entries) ? entries.length : null;
   let offset = 0;
   let centralSize = 0;
   let bytes = 0;
-  if (total > maxEntries) throw new RangeError('ZIP 歌单最多可包含 65,535 个文件。');
+  if (total > audioLimit) throw new RangeError('ZIP 歌单最多可包含 65,535 个文件。');
 
-  for await (const entry of entries) {
+  async function append(name, blob, onRead) {
     signal?.throwIfAborted();
-    if (central.length >= maxEntries) throw new RangeError('ZIP 歌单最多可包含 65,535 个文件。');
-    if (!(entry?.blob instanceof Blob)) throw new TypeError('歌单中的音频必须是 Blob。');
-    const { blob } = entry;
-    const name = uniqueName(entry.name, used, nextNumbers);
     const filename = encoder.encode(name);
     const nextOffset = offset + 30 + filename.length + blob.size;
     const nextCentralSize = centralSize + 46 + filename.length;
-    if (nextOffset + nextCentralSize + endRecordSize > maxArchiveBytes) {
-      throw new RangeError('歌单超过 4 GB 的 ZIP 大小上限。');
-    }
-    const entryProgress = readBytes => onEntryProgress?.({
-      processed: central.length, total, bytes, name, readBytes, totalBytes: blob.size,
-    });
-    entryProgress(0);
-    const crc = await crc32(blob, signal, entryProgress);
+    if (nextOffset + nextCentralSize + endRecordSize > maxArchiveBytes) throw new RangeError('歌单超过 4 GB 的 ZIP 大小上限。');
+    const crc = await crc32(blob, signal, onRead);
     data.push(localRecord(filename, blob.size, crc), blob);
     central.push(centralRecord(filename, blob.size, crc, offset));
     offset = nextOffset;
     centralSize = nextCentralSize;
+  }
+
+  for await (const entry of entries) {
+    signal?.throwIfAborted();
+    if (central.length >= audioLimit) throw new RangeError('ZIP 歌单最多可包含 65,535 个文件。');
+    if (!(entry?.blob instanceof Blob)) throw new TypeError('歌单中的音频必须是 Blob。');
+    const { blob, id, title, artist, duration } = entry;
+    if (includePlaylist && (typeof id !== 'string' || !id || files.has(id))) {
+      throw manifestError(TypeError, 'playlist-manifest-audio-id', 'M3U8 音频标识必须是唯一的非空字符串。');
+    }
+    const name = uniqueName(entry.name, used, nextNumbers);
+    const entryProgress = readBytes => onEntryProgress?.({
+      processed: central.length, total, bytes, name, readBytes, totalBytes: blob.size,
+    });
+    entryProgress(0);
+    await append(name, blob, entryProgress);
+    if (includePlaylist) files.set(id, { name, title, artist, duration });
     bytes += blob.size;
     onProgress?.({ processed: central.length, total, bytes, name });
+  }
+  signal?.throwIfAborted();
+  if (includePlaylist) {
+    const manifest = archivePlaylist(playlist, files);
+    const manifestName = uniqueName((playlist.name || 'playlist') + '.m3u8', used, nextNumbers);
+    await append(manifestName, manifest);
   }
   signal?.throwIfAborted();
   return new Blob([...data, ...central, endRecord(central.length, centralSize, offset)], { type: 'application/zip' });

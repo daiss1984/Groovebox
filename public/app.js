@@ -1,4 +1,5 @@
 import { createPlayer } from './player.js';
+import { cacheIntentKey, readCacheIntent, writeCacheIntent, normalizeCacheIntent } from './cache-intent.js';
 import { shortcutActions, defaultShortcuts, normalizeShortcuts, shortcutFromEvent, shortcutLabel } from './keyboard-shortcuts.js';
 import { applyCastSleepDeadline } from './cast-sleep.js';
 import { coverColor, playButtonColors } from './play-button-color.js';
@@ -29,7 +30,7 @@ import { safeDownloadName } from './playlist-download.js';
 import { hydrateOffline, hasOffline, loadOfflineUrl, readOfflineBlob, cacheAudio, fetchAudioBlob, removeOffline,
   authenticatedFolderCover, offlineFolderCover, saveOfflineTrack, playlistAudioLimit, UncacheableAudioError,
   readOfflineCachePolicy, configureOfflineCache, clearAutomaticAudioCache, resumeAutomaticAudioCache,
-  pinOfflineTrack, offlineTrackMode, subscribeOfflineCache, offlineTrackDeletionToken } from './offline.js';
+  pinOfflineTrack, offlineTrackMode, subscribeOfflineCache, offlineTrackDeletionToken, offlineTrackDeletionTokens } from './offline.js';
 import { readImageCachePolicy, configureImageCache, clearImageCache, resumeImageCache } from './image-cache-client.js';
 import { readPlaylistCachePass, recordPlaylistCacheAttempt, resetPlaylistCacheAttempts,
   playlistCachePassMarkerPrefix } from './playlist-cache-pass.js';
@@ -255,6 +256,7 @@ const state = {
   directRecent: normalizeDirectRecent(loaded.directRecent),
   settings: {
     ...defaults, ...loaded.settings,
+    playlistArchiveM3u: loaded.settings?.playlistArchiveM3u !== false,
     shortcuts: normalizeShortcuts(loaded.settings?.shortcuts),
     replayGainMode: loaded.settings?.replayGainMode === 'album' ? 'album' : 'track',
     hiddenLibrarySources: normalizeHiddenLibrarySources(loaded.settings?.hiddenLibrarySources),
@@ -324,6 +326,9 @@ const automaticCachePassKey = 'groovebox.playlist-cache-pass.v1';
 let playlistDownload;
 let preparedPlaylistDownload;
 let playlistDownloadNotice;
+let playlistDownloadEpoch = 0;
+let offlineStorageBlocked = false;
+let cacheIntentFault;
 let downloadTaskHidden = false;
 let downloadTaskPinnedOpen = false;
 const compatibleMedia = new Map();
@@ -600,11 +605,55 @@ function markAppStatePersisted(value, dates) {
   savedPlaylistContents = playlistContents(value.playlists);
   persistedPlaylistState = playlistStorageFingerprint({ ...value, ...serializePlaylistDates(dates, value.playlists) });
 }
+function synchronizeCacheIntent() {
+  try {
+    const intent = readCacheIntent(cloudCatalogScope) ?? normalizeCacheIntent(readState());
+    Object.assign(state, intent);
+    cacheIntentFault = undefined;
+    if (pendingPlaylistCache && (!playlistWantsTrack(pendingPlaylistCache.id) || state.cacheExclusions.includes(pendingPlaylistCache.id))) {
+      pendingPlaylistCache.controller.abort();
+    }
+    return true;
+  } catch (error) {
+    if (typeof error?.code === 'string' && error.code.startsWith('state-scope-')) stateScopeReadError = error;
+    else cacheIntentFault = error;
+    pendingPlaylistCache?.controller.abort();
+    return false;
+  }
+}
+async function changeCacheIntent(change, { reset = false } = {}) {
+  const scope = cloudCatalogScope;
+  let readSucceeded = false;
+  const update = () => {
+    if (scope !== cloudCatalogScope || cloudCatalogScopeStale) throw new CloudCatalogError('cloud-catalog-conflict', 'The library changed');
+    const intent = reset ? normalizeCacheIntent({}) : readCacheIntent(scope) ?? normalizeCacheIntent(readState());
+    readSucceeded = true;
+    change(intent);
+    Object.assign(state, writeCacheIntent(scope, intent));
+    cacheIntentFault = undefined;
+    synchronizeCacheIntent();
+  };
+  try {
+    const commit = async () => { await assertActiveStateScope(scope); update(); };
+    if (navigator.locks?.request) await navigator.locks.request('groovebox.cache-intent:' + scope, commit);
+    else await commit();
+    return true;
+  } catch (error) {
+    if (error?.code === 'cloud-catalog-conflict') { announce(catalogErrorMessage(error)); render(); return false; }
+    if (!readSucceeded) cacheIntentFault = error;
+    pendingPlaylistCache?.controller.abort();
+    announce(t('无法保存自动缓存设置，请检查浏览器存储后重试。', 'Could not save automatic cache settings. Check browser storage and try again.'));
+    render();
+    return false;
+  }
+}
 function save({ strict = false, playlistDates, catalogRestore = false } = {}) {
   if (stateScopeReadError || incompleteCatalogRestore) return strict ? false : undefined;
   if (restoringCatalog && !catalogRestore) return strict ? false : undefined;
   if (syncJob || pendingWebDavRestores) checkPlaylistStorage();
   if (playlistStorageStale) return strict ? false : undefined;
+  synchronizeCacheIntent();
+  if (stateScopeReadError) return strict ? false : undefined;
   const contents = playlistContents(state.playlists);
   const dates = playlistDates ?? datesAfterPlaylistChanges(savedPlaylistContents, contents, {
     createdAt: playlistCreationDates, modifiedAt: playlistModificationDates,
@@ -1123,10 +1172,12 @@ function playChineseMusic(id) {
   const song = chineseMusicSearch?.songs?.find(song => song.id === id);
   if (!song) return;
   player.pause();
-  const src = 'https://www.youtube-nocookie.com/embed/' + id + '?' + new URLSearchParams({ autoplay: '1', playsinline: '1', hl: getLanguage() });
+  const src = 'https://www.youtube-nocookie.com/embed/' + id + '?' +
+    new URLSearchParams({ autoplay: '1', playsinline: '1', fs: '1', hl: getLanguage() });
   openDialog(song.title, '<iframe class="chinese-music-video" title="' + esc(song.title + ' · YouTube') + '" src="' + esc(src) +
     '" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen" allowfullscreen></iframe>' +
     '<div class="chinese-music-source"><span class="hint">' + esc(song.channel) + '</span>' +
+    videoFullscreenButton() +
     '<a class="simple-link" href="https://www.youtube.com/watch?v=' + id + '" target="_blank" rel="noopener noreferrer">' +
     t('在 YouTube 打开', 'Open on YouTube') + '</a></div>');
 }
@@ -2387,9 +2438,13 @@ function sortGroupEntries(entries, order, years, by) {
   return entries.sort((first, second) => order === 'name-desc' ? compareNames(second, first) : compareNames(first, second));
 }
 function render() {
+  invalidateChangedPlaylistDownloads();
   customCoverObserver?.disconnect();
   customCoverObserver = undefined;
   const focused = document.activeElement;
+  const focusedField = !dialog.open && renderedTrackRoute === route && content.contains(focused) &&
+    focused?.id && focused.matches('input,select,textarea')
+    ? { id: focused.id, tag: focused.tagName, type: focused.type } : undefined;
   const focusedSort = renderedTrackRoute === route && focused?.id === 'sort' && content.contains(focused);
   const focusedToolbarControl = !dialog.open && renderedTrackRoute === route &&
     focused?.matches('#content .page-head button[data-action], #content .selection-tools button[data-action]')
@@ -2574,8 +2629,21 @@ function render() {
       '</p><div class="actions">' + btn(t('重新加载', 'Reload'), 'refresh-cw', 'retry-catalog-recovery') +
       (incompleteCatalogRestore ? btn(t('放弃未完成恢复', 'Discard Incomplete Restore'), 'undo-2', 'discard-catalog-recovery') : '') + '</div></aside>');
   }
+  if (offlineStorageBlocked) {
+    content.insertAdjacentHTML('afterbegin', '<aside class="setting-card catalog-recovery-notice" data-offline-storage-blocked role="status"><p>' +
+      esc(t('离线存储被旧标签页占用，请关闭旧页面后刷新。', 'An older tab is blocking offline storage. Close it, then reload this page.')) +
+      '</p>' + btn(t('重新加载', 'Reload'), 'refresh-cw', 'reload-offline-storage') + '</aside>');
+  }
+  if (cacheIntentFault) content.insertAdjacentHTML('afterbegin', '<aside class="setting-card catalog-recovery-notice" data-cache-intent-error role="status"><p>' +
+    esc(t('自动缓存设置无法读取，后台缓存已暂停。可重设这些设置，已下载音频会保留。', 'Automatic cache settings could not be read. Background caching is paused. You can reset these settings; downloaded audio is kept.')) +
+    '</p>' + btn(t('重设自动缓存设置', 'Reset automatic cache settings'), 'rotate-ccw', 'reset-cache-intent') + '</aside>');
   syncRows(player.getState());
   updateSelectionControls();
+  if (focusedField && !dialog.open && document.activeElement === document.body) {
+    const next = document.getElementById(focusedField.id);
+    if (next && content.contains(next) && next.tagName === focusedField.tag && next.type === focusedField.type &&
+        !next.disabled && next.getClientRects().length) next.focus({ preventScroll: true });
+  }
   if (focusedSort && !dialog.open && document.activeElement === document.body) {
     $('#sort:enabled', content)?.focus({ preventScroll: true });
   }
@@ -3137,6 +3205,51 @@ function activeCloudVideo() {
   return $('#cloud-video-panel video', content);
 }
 
+function videoFullscreenLabel(active) {
+  return active ? t('退出视频全屏', 'Exit Video Fullscreen') : t('视频全屏', 'Video Fullscreen');
+}
+
+function videoFullscreenButton() {
+  return tool(videoFullscreenLabel(false), 'maximize-2', 'video-fullscreen', 'aria-pressed="false"');
+}
+
+function videoFullscreenTarget(stage) {
+  return stage === dialog ? $('.dialog-inner', stage) : stage;
+}
+
+function setVideoTheater(stage, active) {
+  stage.toggleAttribute('data-video-theater', active);
+  if (!active) stage.removeAttribute('data-native-video-fullscreen');
+  const button = $('[data-action="video-fullscreen"]', stage);
+  if (!button) return;
+  const label = videoFullscreenLabel(active);
+  button.setAttribute('aria-label', label);
+  button.setAttribute('aria-pressed', String(active));
+  button.title = label;
+  button.innerHTML = icon(active ? 'minimize-2' : 'maximize-2');
+}
+
+function exitVideoTheater(stage) {
+  const target = videoFullscreenTarget(stage);
+  setVideoTheater(stage, false);
+  if (target && document.fullscreenElement === target) void document.exitFullscreen().catch(() => {});
+}
+
+function toggleVideoTheater(button) {
+  const stage = button.closest('#cloud-video-panel, dialog');
+  if (!stage) return;
+  if (stage.hasAttribute('data-video-theater')) return exitVideoTheater(stage);
+  setVideoTheater(stage, true);
+  const target = videoFullscreenTarget(stage);
+  if (document.fullscreenEnabled && target?.requestFullscreen) {
+    void target.requestFullscreen().then(() => {
+      if (!stage.hasAttribute('data-video-theater') && document.fullscreenElement === target) {
+        void document.exitFullscreen().catch(() => {});
+      }
+    }).catch(() => { /* The player already fills the window. */ });
+  }
+}
+
 function syncVideoMediaSession(video) {
   const session = navigator.mediaSession;
   if (!session || activeCloudVideo() !== video) return;
@@ -3155,11 +3268,87 @@ function seekVideo(video, position) {
   }
 }
 
+function bindVideoControls(panel, video) {
+  const controls = $('.video-controls', panel);
+  const seek = $('.playback-seek', controls);
+  const current = $('.video-current-time', controls);
+  const total = $('.video-duration', controls);
+  const play = $('[data-action="toggle-video-playback"]', controls);
+  const mute = $('[data-action="toggle-video-mute"]', controls);
+  const volume = $('.video-volume', controls);
+  const native = $('[data-action="toggle-native-video-controls"]', panel);
+
+  const updateTimeline = () => {
+    const duration = Number.isFinite(video.duration) ? video.duration : 0;
+    const position = video.currentTime;
+    current.textContent = formatTime(position);
+    total.textContent = formatTime(duration);
+    seek.disabled = duration <= 0;
+    syncPlaybackSeek(seek, position, duration);
+    let bufferedEnd = position;
+    const buffered = video.buffered;
+    for (let index = 0; index < buffered.length; index++) {
+      if (buffered.start(index) <= position && buffered.end(index) >= position) {
+        bufferedEnd = buffered.end(index);
+        break;
+      }
+    }
+    seek.style.setProperty('--buffered', (duration > 0 ? Math.min(100, bufferedEnd / duration * 100) : 0) + '%');
+  };
+  const updateButtons = () => {
+    const paused = video.paused || video.ended;
+    const muted = video.muted || video.volume === 0;
+    play.title = paused ? t('播放', 'Play') : t('暂停', 'Pause');
+    mute.title = muted ? t('取消静音', 'Unmute') : t('静音', 'Mute');
+    play.setAttribute('aria-label', play.title);
+    mute.setAttribute('aria-label', mute.title);
+    if (play.dataset.paused !== String(paused)) {
+      play.dataset.paused = String(paused);
+      play.innerHTML = icon(paused ? 'play' : 'pause');
+    }
+    if (mute.dataset.muted !== String(muted)) {
+      mute.dataset.muted = String(muted);
+      mute.innerHTML = icon(muted ? 'volume-x' : 'volume-2');
+    }
+    volume.value = (video.muted ? 0 : video.volume) * 100;
+    progress(volume, Number(volume.value) / 100);
+  };
+  for (const event of ['durationchange', 'timeupdate', 'progress', 'seeking', 'emptied']) {
+    video.addEventListener(event, updateTimeline);
+  }
+  for (const event of ['play', 'pause', 'ended', 'volumechange']) video.addEventListener(event, updateButtons);
+  const togglePlayback = () => {
+    if (video.paused || video.ended) void video.play().catch(() => {});
+    else video.pause();
+  };
+  play.addEventListener('click', togglePlayback);
+  video.addEventListener('click', () => { if (!video.controls) togglePlayback(); });
+  mute.addEventListener('click', () => {
+    if (video.muted) video.muted = false;
+    else if (video.volume === 0) video.volume = 1;
+    else video.muted = !video.muted;
+  });
+  volume.addEventListener('input', () => {
+    video.volume = Number(volume.value) / 100;
+    video.muted = false;
+    updateButtons();
+  });
+  native.addEventListener('click', () => {
+    video.controls = !video.controls;
+    controls.hidden = video.controls;
+    native.setAttribute('aria-pressed', String(video.controls));
+  });
+  seek.addEventListener('input', () => seekVideo(video, Number(seek.value) * video.duration / Number(seek.max)));
+  updateTimeline();
+  updateButtons();
+}
+
 function closeCloudVideo() {
   videoPlaybackRequest++;
   const panel = $('#cloud-video-panel', content);
   const video = panel?.querySelector('video');
   if (!video) return;
+  if (panel.hasAttribute('data-video-theater')) exitVideoTheater(panel);
   const src = video.src;
   video.pause();
   video.removeAttribute('src');
@@ -3185,11 +3374,20 @@ function showCloudVideo(name, src, savedId) {
   const panel = $('#cloud-video-panel', content);
   if (!panel) return;
   closeCloudVideo();
-  panel.innerHTML = '<div class="section-head"><h2>' + esc(name) + '</h2>' +
-    tool(t('关闭视频', 'Close Video'), 'x', 'close-cloud-video') +
-    '</div><video controls playsinline preload="metadata" aria-label="' + esc(name) + '"></video><p class="hint" role="status" hidden></p>';
+  panel.innerHTML = '<div class="section-head"><h2>' + esc(name) + '</h2><div class="video-player-actions">' +
+    tool(t('浏览器视频控件', 'Browser Video Controls'), 'settings', 'toggle-native-video-controls', 'aria-pressed="false"') +
+    videoFullscreenButton() + tool(t('关闭视频', 'Close Video'), 'x', 'close-cloud-video') +
+    '</div></div><video playsinline preload="metadata" aria-label="' + esc(name) + '"></video>' +
+    '<div class="video-controls"><div class="video-timeline"><input class="playback-seek" type="range" min="0" max="1000" value="0" disabled aria-label="' +
+    esc(t('播放进度', 'Playback Progress')) + '"></div><div class="video-transport">' +
+    tool(t('播放', 'Play'), 'play', 'toggle-video-playback') +
+    '<span class="video-current-time">0:00</span><span class="video-time-divider" aria-hidden="true">/</span><span class="video-duration">0:00</span>' +
+    tool(t('静音', 'Mute'), 'volume-2', 'toggle-video-mute') +
+    '<input class="video-volume" type="range" min="0" max="100" value="100" aria-label="' + esc(t('音量', 'Volume')) + '">' +
+    '</div></div><p class="hint" role="status" hidden></p>';
   panel.hidden = false;
   const video = $('video', panel);
+  bindVideoControls(panel, video);
   if (savedId) video.dataset.savedId = savedId;
   if (navigator.mediaSession && window.MediaMetadata) navigator.mediaSession.metadata = new MediaMetadata({ title: name });
   for (const event of ['loadedmetadata', 'durationchange', 'play', 'pause', 'ended', 'timeupdate', 'seeked', 'ratechange']) {
@@ -4038,6 +4236,7 @@ async function connectPlexServer(button) {
   } finally { delete panel.dataset.connecting; button.disabled = false; }
 }
 function openDialog(title, body) {
+  if (dialog.hasAttribute('data-video-theater')) exitVideoTheater(dialog);
   dialogRevision++;
   dialog.innerHTML = '<div class="dialog-inner"><div class="dialog-head"><h2>' + esc(title) + '</h2>' +
     tool(t('关闭', 'Close'), 'x', 'close-dialog') + '</div>' + body + '</div>';
@@ -4497,6 +4696,30 @@ function selectedEqualizerPreset() {
   return Object.keys(equalizerPresets).find(id => equalizerPresets[id].length === state.settings.eq.length &&
     equalizerPresets[id].every((value, index) => value === state.settings.eq[index])) || '';
 }
+function mobileInstallHelp() {
+  const standalone = navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
+  const loopback = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) || location.hostname.endsWith('.localhost');
+  const notice = standalone
+    ? t('你已从主屏幕打开 Groovebox。', 'Groovebox is already open from your Home Screen.')
+    : loopback
+      ? t('当前是这台设备的本机地址。请先部署网页和后台，再用 iPhone 打开可访问的 HTTPS 地址。',
+        'This address belongs to this device. Deploy the web app and its server, then open the reachable HTTPS address on your iPhone.')
+      : !window.isSecureContext
+        ? t('当前不是安全连接。请使用 HTTPS 地址，以启用离线页面和主屏幕应用。',
+          'This connection is not secure. Use an HTTPS address to enable the offline page and Home Screen app.')
+        : t('用 iPhone 的 Safari 打开当前网站，然后按下面的步骤添加。',
+          'Open this website in Safari on your iPhone, then follow these steps.');
+  openDialog(t('添加到手机主屏幕', 'Add to Phone Home Screen'),
+    '<div data-mobile-install-help><p class="dialog-message" role="status">' + esc(notice) + '</p><ol><li>' +
+    esc(t('在 Safari 中打开播放器，点“分享”。', 'Open the player in Safari and tap Share.')) + '</li><li>' +
+    esc(t('选择“添加到主屏幕”。如果没有此项，可在“编辑操作”中添加。',
+      'Choose Add to Home Screen. If it is missing, add it using Edit Actions.')) + '</li><li>' +
+    esc(t('如果出现“作为网页 App 打开”，请开启，再点“添加”。',
+      'If Open as Web App appears, turn it on, then tap Add.')) + '</li></ol><p class="dialog-message">' +
+    esc(t('先在线打开并缓存歌曲，再测试离线播放。首次加载和网盘连接需要后台在线；本地音乐与缓存保存在当前浏览器中。',
+      'Open online and cache songs before testing offline playback. Initial loading and cloud connections need the server online. Local music and caches stay in this browser.')) +
+    '</p>' + btn(t('关闭', 'Close'), null, 'close-dialog') + '</div>');
+}
 function renderSettings() {
   const themeNames = { copper: 'Copper', lavender: 'Lavender', jade: 'Jade', ocean: 'Ocean blue', light: 'Light', system: 'System' };
   const playStyles = { circle: 'Circle', rounded: 'Rounded square', outline: 'Outlined circle' };
@@ -4670,7 +4893,10 @@ function renderSettings() {
       </div>
     </section>`;
   return head(t('设置', 'Settings'), t('外观、音频和曲库管理。', 'Manage your appearance, audio and library.')) +
-    '<div class="settings">' + appearance + audioSettings +
+    '<div class="settings"><section class="setting-card" data-mobile-install><h2>' + t('手机使用', 'Use on Your Phone') + '</h2><p>' +
+    t('部署到 HTTPS 后，可在 iPhone 的 Safari 中添加到主屏幕。',
+      'After deployment to HTTPS, add the player to your Home Screen in Safari on iPhone.') + '</p>' +
+    btn(t('添加到手机主屏幕', 'Add to Phone Home Screen'), 'smartphone', 'mobile-install-help') + '</section>' + appearance + audioSettings +
     '<section class="setting-card"><h2>' + t('缓存', 'Cache') + '</h2><p>' +
     t('管理歌曲、图片和歌词缓存。固定的离线副本与导入的本地音乐会保留。',
       'Manage song, image and lyric caches. Pinned offline copies and imported local music are kept.') +
@@ -6123,6 +6349,12 @@ function locatePlayingTrack() {
 function progress(element, proportion) {
   element.style.setProperty('--progress', Math.max(0, Math.min(proportion * 100, 100)) + '%');
 }
+function syncPlaybackSeek(seek, position, duration) {
+  const proportion = duration > 0 ? position / duration : 0;
+  seek.value = proportion * Number(seek.max);
+  progress(seek, proportion);
+  seek.setAttribute('aria-valuetext', formatTime(position) + ' / ' + formatTime(duration));
+}
 function syncPlayer(snapshot) {
   const { track, playing, currentTime, duration, volume, shuffle, repeat } = snapshot;
   const shownDuration = track?.live ? 0 : duration || track?.duration || 0;
@@ -6161,14 +6393,20 @@ function syncPlayer(snapshot) {
   if (loop.title !== repeatLabel) loop.title = repeatLabel;
   $('#current-time').textContent = track?.live ? t('直播', 'Live Radio') : formatTime(currentTime);
   $('#duration').textContent = track?.live ? '' : formatTime(shownDuration);
-  $('#seek').disabled = !track || !shownDuration;
-  const proportion = shownDuration > 0 ? currentTime / shownDuration : 0;
-  $('#seek').value = proportion * 1000;
-  progress($('#seek'), proportion);
+  const seek = $('#seek');
+  seek.disabled = !track || !shownDuration;
+  syncPlaybackSeek(seek, currentTime, shownDuration);
   $('#volume').value = volume * 100;
   progress($('#volume'), volume);
-  $('#mute').innerHTML = icon(volume ? 'volume-2' : 'volume-x');
-  $('#mute').setAttribute('aria-label', volume ? t('静音', 'Mute') : t('取消静音', 'Unmute'));
+  const mute = $('#mute');
+  const muted = volume === 0;
+  if (mute.dataset.muted !== String(muted)) {
+    mute.dataset.muted = String(muted);
+    mute.innerHTML = icon(muted ? 'volume-x' : 'volume-2');
+  }
+  const muteLabel = muted ? t('取消静音', 'Unmute') : t('静音', 'Mute');
+  mute.title = muteLabel;
+  mute.setAttribute('aria-label', muteLabel);
   syncRows(snapshot);
   renderNow(snapshot);
   const timed = lyricsOf(track).filter(line => Number.isFinite(line.time));
@@ -6955,9 +7193,11 @@ async function importM3uPlaylist(file) {
   try {
     const { maxM3uBytes, M3uError, parseM3u, matchM3u } = await import('./m3u.js');
     if (file.size > maxM3uBytes) throw new M3uError('too-large');
-    const { name, entries } = parseM3u(await file.arrayBuffer(), file.name);
+    const { name, entries, portable } = parseM3u(await file.arrayBuffer(), file.name);
     if (!entries.length) return announce(t('歌单没有曲目。', 'The playlist has no tracks.'));
-    const { trackIds, skipped } = matchM3u(entries, allTracks(), location.origin);
+    const { trackIds, skipped } = matchM3u(entries, allTracks(), location.origin, { portable });
+    if (portable && !trackIds.length) return announce(t('请先导入 ZIP 解压出的音频，再导入其中的 M3U8 歌单。',
+      'Import the audio extracted from the ZIP, then import its M3U8 playlist.'));
     if (!trackIds.length) return announce(t('未匹配到曲库歌曲，已跳过 {count} 项。请先导入音频或扫描对应来源。',
       'Skipped {count} entries with no matching tracks. Import the audio or scan its source first.',
       { count: skipped }));
@@ -7011,7 +7251,13 @@ function resetCacheAttempts(ids) {
   for (const id of ids) pass.attempted.delete(id);
   resetPlaylistCacheAttempts(pass.generation, ids);
 }
+function offlineStorageReady() {
+  if (!offlineStorageBlocked) return true;
+  announce(t('离线存储被旧标签页占用，请关闭旧页面后刷新。', 'An older tab is blocking offline storage. Close it, then reload this page.'));
+  return false;
+}
 async function showCacheManager() {
+  if (!offlineStorageReady()) return;
   openDialog(t('缓存管理', 'Cache Manager'), '<div data-cache-manager><p role="status">' + t('正在读取…', 'Loading…') + '</p></div>');
   const revision = dialogRevision;
   const results = await Promise.allSettled([readOfflineCachePolicy(), readImageCachePolicy()]);
@@ -7045,6 +7291,7 @@ async function showCacheManager() {
     btn(t('刷新', 'Refresh'), 'refresh-cw', 'cache-manager') + '</div>';
 }
 async function saveCacheBudgets(form) {
+  if (!offlineStorageReady()) return;
   const status = $('[role=status]', form);
   const audioLimit = form.elements.audio;
   const imageLimit = form.elements.image;
@@ -7074,6 +7321,7 @@ function confirmCacheClear(kind) {
     'confirm-managed-cache-clear', kind);
 }
 async function clearManagedCache(kind) {
+  if (!offlineStorageReady()) return;
   const revision = dialogRevision;
   const confirm = $('[data-action=confirm-managed-cache-clear]', dialog);
   if (confirm?.disabled) return;
@@ -7094,6 +7342,7 @@ async function clearManagedCache(kind) {
     : t('已清理所选缓存。', 'Selected caches cleared.'));
 }
 async function resumeManagedCaches() {
+  if (!offlineStorageReady()) return;
   const revision = dialogRevision;
   const results = await Promise.allSettled([resumeAutomaticAudioCache().then(setAudioCachePolicy), resumeImageCache()]);
   schedulePlaylistCache(0);
@@ -7101,14 +7350,15 @@ async function resumeManagedCaches() {
   if (results.some(result => result.status === 'rejected')) announce(t('部分缓存无法恢复，请重试。', 'Some caches could not resume. Try again.'));
 }
 async function offlineAction(id, remove) {
+  if (!offlineStorageReady()) return;
   if (remove && playlistPrecache?.ids.has(id)) playlistPrecache.controller.abort();
   const track = find(id);
   if (!track || offlineOperations.has(id) || removingTracks.has(id)) return;
   const finish = beginOfflineOperation(id);
   try {
     if (remove) {
+      if (!await changeCacheIntent(intent => { intent.cacheExclusions.push(id); })) return false;
       await removeOffline(id);
-      if (playlistWantsTrack(id) && !state.cacheExclusions.includes(id)) state.cacheExclusions.push(id);
       save();
       announce(t('已删除离线副本。', 'Offline copy deleted.'));
     }
@@ -7116,7 +7366,7 @@ async function offlineAction(id, remove) {
       remember(track);
       announce(t('正在保存音频…', 'Saving audio…'));
       await cacheAudio(track, { coverSource: customAlbumArtwork(track), coverIdentity: customAlbumArtworkIdentity(track) });
-      state.cacheExclusions = state.cacheExclusions.filter(entry => entry !== id);
+      if (!await changeCacheIntent(intent => { intent.cacheExclusions = intent.cacheExclusions.filter(entry => entry !== id); })) return false;
       save();
       announce(t('音频已保存到离线歌曲。', 'Audio saved to Downloaded Music.'));
     }
@@ -7178,7 +7428,7 @@ function playlistDownloadActions(playlist) {
     ? btn(t('取消预缓存', 'Cancel Pre-cache'), 'x', 'cancel-playlist-precache')
     : btn(t('缓存全部歌曲', 'Pre-cache all songs'), 'hard-drive-download', 'precache-playlist', key(playlist.id) +
       (playlistPrecache || !playlist.tracks.length ? ' disabled' : ''))) +
-    btn(enabled ? t('停止自动缓存', 'Stop auto-caching') : t('提前缓存歌单', 'Pre-cache playlist'), enabled ? 'pause' : 'hard-drive-download', 'toggle-playlist-cache', key(playlist.id)) +
+    btn(enabled ? t('停止自动缓存', 'Stop auto-caching') : t('提前缓存歌单', 'Pre-cache playlist'), enabled ? 'pause' : 'hard-drive-download', 'toggle-playlist-cache', key(playlist.id) + ' data-cache-enable="' + !enabled + '"') +
     exportAction + (prepared ? '<a class="btn primary" href="' + esc(prepared.url) + '" download="' + esc(prepared.name) + '">' + t('保存 ZIP 到本地', 'Save ZIP') + '</a>' : '') +
     (enabled ? '<button type="button" class="btn" data-action="retry-playlist-cache" ' + key(playlist.id) +
       (playlist.tracks.some(id => playlistCacheFailures.has(id)) || evictedPlaylistTracks(playlist).length ? '' : ' hidden') + '>' + t('重试未缓存曲目', 'Retry uncached tracks') + '</button>' : '') +
@@ -7220,7 +7470,12 @@ function playlistZipProgress(processed, total) {
 function playlistDownloadStatus(playlist) {
   const job = playlistDownload?.id === playlist.id ? playlistDownload : null;
   const prepared = preparedPlaylistDownload?.id === playlist.id ? preparedPlaylistDownload : null;
-  return '<div class="playlist-download-status"><p class="hint" data-playlist-cache-status role="status">' + esc(playlistCacheLabel(playlist)) +
+  return '<div class="playlist-download-status"><label><input type="checkbox" id="zip-include-playlist"' +
+    (state.settings.playlistArchiveM3u ? ' checked' : '') + '>' +
+    t('保留歌单顺序（ZIP 附带 M3U8）', 'Preserve playlist order (include M3U8 in ZIP)') +
+    '</label><p class="hint">' + t('解压后打开 M3U8 可按原顺序播放，重复曲目只保存一份音频。',
+      'After extracting, open the M3U8 to play in order. Repeated tracks share one audio file.') +
+    '</p><p class="hint" data-playlist-cache-status role="status">' + esc(playlistCacheLabel(playlist)) +
     '</p><p class="hint" data-playlist-export-status role="status">' +
     esc(job ? playlistZipProgress(job.processed, job.total) :
       prepared ? t('已打包 {count} 首原始音频。', 'Original audio files in ZIP: {count}.', { count: prepared.total }) +
@@ -7239,6 +7494,7 @@ function updatePlaylistCacheStatus() {
   }
 }
 async function retryPlaylistCache(id) {
+  if (!offlineStorageReady()) return;
   const list = state.playlists.find(item => item.id === id);
   if (!list) return;
   for (const trackId of list.tracks) playlistCacheFailures.delete(trackId);
@@ -7250,18 +7506,24 @@ async function retryPlaylistCache(id) {
   updatePlaylistCacheStatus();
   schedulePlaylistCache(0);
 }
-async function togglePlaylistCache(id) {
+async function togglePlaylistCache(id, enable) {
+  if (!offlineStorageReady()) return;
   const list = state.playlists.find(item => item.id === id);
   if (!list) return;
-  if (state.cachedPlaylistIds.includes(id)) {
-    state.cachedPlaylistIds = state.cachedPlaylistIds.filter(value => value !== id);
-  } else {
+  if (enable) {
     if (audioCachePolicy?.paused) {
       try { setAudioCachePolicy(await resumeAutomaticAudioCache()); }
       catch { return announce(t('无法恢复缓存。', 'Could not resume caching.')); }
     }
-    state.cachedPlaylistIds.push(id);
-    state.cacheExclusions = state.cacheExclusions.filter(value => !list.tracks.includes(value));
+  }
+  if (!await changeCacheIntent(intent => {
+    intent.cachedPlaylistIds = intent.cachedPlaylistIds.filter(value => value !== id);
+    if (enable) {
+      intent.cachedPlaylistIds.push(id);
+      intent.cacheExclusions = intent.cacheExclusions.filter(value => !list.tracks.includes(value));
+    }
+  })) return;
+  if (enable) {
     for (const value of list.tracks) playlistCacheFailures.delete(value);
     resetCacheAttempts(list.tracks);
     void navigator.storage?.persist?.().catch(() => {});
@@ -7270,6 +7532,7 @@ async function togglePlaylistCache(id) {
   render();
 }
 function schedulePlaylistCache(delay = 80) {
+  if (offlineStorageBlocked || cloudCatalogScopeStale || !synchronizeCacheIntent()) return;
   if (pendingPlaylistCache && !playlistWantsTrack(pendingPlaylistCache.id)) pendingPlaylistCache.controller.abort();
   if (!ready || !state.cachedPlaylistIds.length || pendingPlaylistCache || playlistDownload || playlistPrecache || audioCachePolicy?.paused) return;
   if (playlistCacheTimer !== undefined) return;
@@ -7279,9 +7542,11 @@ function schedulePlaylistCache(delay = 80) {
   }, delay);
 }
 async function cacheNextPlaylistTrack() {
+  if (offlineStorageBlocked || cloudCatalogScopeStale || !synchronizeCacheIntent()) return;
   if (pendingPlaylistCache || playlistDownload || playlistPrecache || !navigator.onLine) return;
   let policy;
-  try { policy = await readOfflineCachePolicy(); setAudioCachePolicy(policy); } catch { return; }
+  try { await assertActiveStateScope(); policy = await readOfflineCachePolicy(); setAudioCachePolicy(policy); } catch { return; }
+  if (!synchronizeCacheIntent()) return;
   if (policy.paused || pendingPlaylistCache || playlistDownload || playlistPrecache) return;
   const wanted = new Set(state.playlists.filter(list => state.cachedPlaylistIds.includes(list.id)).flatMap(list => list.tracks));
   const pass = automaticPass(policy.generation);
@@ -7316,6 +7581,7 @@ async function cacheNextPlaylistTrack() {
   }
 }
 async function precachePlaylist(id) {
+  if (!offlineStorageReady()) return;
   const list = state.playlists.find(item => item.id === id);
   if (!list || playlistPrecache || playlistDownload || !ready) return;
   const snapshot = knownPlaylistTracks(list);
@@ -7335,6 +7601,7 @@ async function precachePlaylist(id) {
   pendingPlaylistCache?.controller.abort();
   render();
   try {
+    const deletionTokens = await offlineTrackDeletionTokens(job.ids);
     for (const { track } of items) {
       const signal = job.controller.signal;
       signal.throwIfAborted();
@@ -7344,6 +7611,7 @@ async function precachePlaylist(id) {
       const finish = beginOfflineOperation(track.id);
       try {
         if (track.provider !== 'local') await cacheAudio(track, { mode: 'automatic', generation: policy.generation,
+          deletionToken: deletionTokens.get(track.id),
           maxBytes: playlistAudioLimit, signal: AbortSignal.any([signal, AbortSignal.timeout(240000)]),
           coverSource: customAlbumArtwork(track), coverIdentity: customAlbumArtworkIdentity(track) });
         recordCacheAttempt(track.id, policy.generation);
@@ -7388,8 +7656,9 @@ function originalDownloadSource(track) {
 async function saveOriginalAudio(track) {
   if (!canSaveOriginalAudio(track)) return;
   try {
-    const cached = hasOffline(track.id) ? await readOfflineBlob(track.id) : undefined;
-    if (cached) { try { await pinOfflineTrack(track.id); } catch { /* The original bytes can still be saved to the device. */ } }
+    const deletionToken = offlineStorageBlocked ? undefined : await offlineTrackDeletionToken(track.id);
+    const cached = !offlineStorageBlocked && hasOffline(track.id) ? await readOfflineBlob(track.id) : undefined;
+    if (cached) { try { await pinOfflineTrack(track.id, { deletionToken }); } catch { /* The original bytes can still be saved to the device. */ } }
     const portable = cached && URL.createObjectURL(cached);
     if (portable) setTimeout(() => URL.revokeObjectURL(portable), 30000);
     const source = portable || originalDownloadSource(track);
@@ -7411,6 +7680,33 @@ async function saveOriginalAudio(track) {
     announce(t('无法保存原始音频。请检查源文件是否可访问。', 'Could not save the original audio. Check that the source file is accessible.'));
   }
 }
+function playlistDownloadSignature(playlist) {
+  return JSON.stringify([playlist.name, playlist.tracks, state.settings.playlistArchiveM3u !== false]);
+}
+function invalidateChangedPlaylistDownloads() {
+  const changed = task => {
+    const playlist = state.playlists.find(list => list.id === task.id);
+    return !playlist || task.signature !== playlistDownloadSignature(playlist);
+  };
+  if (playlistDownload && changed(playlistDownload)) playlistDownload.controller.abort();
+  if (preparedPlaylistDownload && changed(preparedPlaylistDownload)) {
+    URL.revokeObjectURL(preparedPlaylistDownload.url);
+    preparedPlaylistDownload = undefined;
+  }
+  if (playlistDownloadNotice && changed(playlistDownloadNotice)) playlistDownloadNotice = undefined;
+}
+function downloadFailureMessage(error) {
+  if (error?.code === 'playlist-manifest-entry-limit') return t('M3U8 歌单最多包含 10,000 项。可关闭附带歌单选项，仅下载音频。', 'M3U8 playlists support up to 10,000 entries. Turn off the playlist file option to download audio only.');
+  if (error?.code === 'playlist-manifest-size-limit') return t('M3U8 歌单超过 1 MiB。可关闭附带歌单选项，仅下载音频。', 'The M3U8 playlist exceeds 1 MiB. Turn off the playlist file option to download audio only.');
+  if (typeof error?.code === 'string' && error.code.startsWith('playlist-manifest-')) return t('无法生成完整歌单，请检查歌曲后重试。', 'Could not create the complete playlist. Check the tracks and try again.');
+  if (error?.downloadTrackTitle) {
+    const detail = error.cause?.code === 'offline-cache-track-removed'
+      ? t('此歌曲的离线副本已在其他页面删除，请重新开始下载。', 'This offline copy was deleted in another page. Start a new download.')
+      : displayError(error.cause, t('无法读取音频。', 'Could not read the audio.'));
+    return t('无法下载「{title}」。{detail}', 'Could not download “{title}”. {detail}', { title: error.downloadTrackTitle, detail });
+  }
+  return displayError(error, t('无法下载歌单。', 'Could not download the playlist.'));
+}
 function updateDownloadTaskPanel() {
   const panel = $('#download-task-panel');
   const button = $('#download-tasks');
@@ -7427,7 +7723,8 @@ function updateDownloadTaskPanel() {
   const prepared = task === preparedPlaylistDownload;
   $('[data-task-title]', panel).textContent = (task.playlistName || state.playlists.find(list => list.id === task.id)?.name || label);
   $('[data-task-progress]', panel).textContent = running ? playlistZipProgress(task.processed, task.total) :
-    prepared ? t('歌单打包完成，可保存 ZIP 到本地。', 'The playlist ZIP is ready to save.') : task.message;
+    prepared ? t('歌单打包完成，可保存 ZIP 到本地。', 'The playlist ZIP is ready to save.') :
+      task.canceled ? t('已取消歌单下载。', 'Playlist download canceled.') : downloadFailureMessage(task.error);
   const meter = $('[data-task-meter]', panel);
   meter.hidden = !running;
   meter.max = Math.max(1, task.total || 1);
@@ -7456,13 +7753,16 @@ function updateDownloadTaskPanel() {
   $('[data-action="hide-download-tasks"]', panel).textContent = t('隐藏任务', 'Hide task');
 }
 async function downloadPlaylist(id) {
+  if (!offlineStorageReady()) return;
   const list = state.playlists.find(item => item.id === id);
   if (!list || playlistDownload || playlistPrecache) return;
   const items = knownPlaylistTracks(list);
   if (!items.length) return announce(t('歌单里还没有歌曲。', 'This playlist is empty.'));
   if (items.some(({ track }) => !canDownloadTrack(track))) return announce(t('歌单中有曲目缺少音源。请连接对应网盘或重新导入本地文件。', 'Some tracks have no audio source. Reconnect the cloud drive or reimport the local files.'));
   const { name } = list;
-  const job = { id, playlistName: name, controller: new AbortController(), trackIds: new Set(items.map(item => item.id)),
+  const playlistOrder = [...list.tracks];
+  const includePlaylist = state.settings.playlistArchiveM3u !== false;
+  const job = { id, signature: playlistDownloadSignature(list), epoch: playlistDownloadEpoch, playlistName: name, controller: new AbortController(), trackIds: new Set(items.map(item => item.id)),
     processed: 0, total: items.length, unsaved: 0 };
   playlistDownload = job;
   playlistDownloadNotice = undefined;
@@ -7473,6 +7773,7 @@ async function downloadPlaylist(id) {
   render();
   try {
     const { buildPlaylistArchive } = await import('./playlist-download.js');
+    const deletionTokens = await offlineTrackDeletionTokens(job.trackIds);
     const archive = await buildPlaylistArchive((async function* () {
       for (const { track } of items) {
         signal.throwIfAborted();
@@ -7483,7 +7784,9 @@ async function downloadPlaylist(id) {
         try {
           const downloadSignal = AbortSignal.any([signal, AbortSignal.timeout(240000)]);
           const local = track.provider === 'local';
-          const deletionToken = await offlineTrackDeletionToken(track.id);
+          const deletionToken = deletionTokens.get(track.id);
+          if (await offlineTrackDeletionToken(track.id) !== deletionToken) throw new InterfaceError('此歌曲的离线副本已在其他页面删除，请重新开始下载。',
+            'This offline copy was deleted in another page. Start a new download.');
           job.currentName = undefined;
           updateDownloadTaskPanel();
           const cached = await readOfflineBlob(track.id);
@@ -7503,7 +7806,7 @@ async function downloadPlaylist(id) {
             try {
               await saveOfflineTrack(track, blob, { signal: downloadSignal, deletionToken,
                 coverSource: customAlbumArtwork(track), coverIdentity: customAlbumArtworkIdentity(track) });
-              state.cacheExclusions = state.cacheExclusions.filter(value => value !== track.id);
+              if (!await changeCacheIntent(intent => { intent.cacheExclusions = intent.cacheExclusions.filter(value => value !== track.id); })) job.unsaved++;
               playlistCacheFailures.delete(track.id);
             } catch (error) {
               if (error?.code === 'offline-cache-track-removed') throw new InterfaceError('此歌曲的离线副本已在其他页面删除，请重新开始下载。',
@@ -7514,16 +7817,18 @@ async function downloadPlaylist(id) {
           if (await offlineTrackDeletionToken(track.id) !== deletionToken) throw new InterfaceError('此歌曲的离线副本已在其他页面删除，请重新开始下载。',
             'This offline copy was deleted in another page. Start a new download.');
           signal.throwIfAborted();
-          yield { name: downloadAudioName(track, blob.type), blob };
+          yield { id: track.id, name: downloadAudioName(track, blob.type), blob,
+            title: track.title, artist: track.artist, duration: track.duration };
         } catch (error) {
           const detail = error?.code === 'offline-cache-track-removed'
             ? t('此歌曲的离线副本已在其他页面删除，请重新开始下载。', 'This offline copy was deleted in another page. Start a new download.')
             : displayError(error, t('无法读取音频。', 'Could not read the audio.'));
-          throw new Error(t('无法下载「{title}」。{detail}', 'Could not download “{title}”. {detail}', { title: track.title, detail }), { cause: error });
+          throw Object.assign(new Error(t('无法下载「{title}」。{detail}', 'Could not download “{title}”. {detail}', { title: track.title, detail }), { cause: error }),
+            { downloadTrackTitle: track.title });
         }
         finally { finish(); }
       }
-    })(), { signal, onEntryProgress({ name, readBytes, totalBytes }) {
+    })(), { signal, playlist: includePlaylist ? { name, order: playlistOrder } : undefined, onEntryProgress({ name, readBytes, totalBytes }) {
       job.currentName = name;
       job.entryRead = readBytes;
       job.entryTotal = totalBytes;
@@ -7538,21 +7843,27 @@ async function downloadPlaylist(id) {
       updatePlaylistCacheStatus();
     } });
     signal.throwIfAborted();
+    const currentTokens = await offlineTrackDeletionTokens(job.trackIds);
+    signal.throwIfAborted();
+    if ([...job.trackIds].some(id => currentTokens.get(id) !== deletionTokens.get(id))) {
+      throw new InterfaceError('此歌曲的离线副本已在其他页面删除，请重新开始下载。',
+        'This offline copy was deleted in another page. Start a new download.');
+    }
     if (preparedPlaylistDownload) URL.revokeObjectURL(preparedPlaylistDownload.url);
     const filename = name.replace(/[\x00-\x1f<>:"/\\|?*]/g, '_').trim().replace(/[. ]+$/g, '') || t('Groovebox 歌单', 'Groovebox Playlist');
-    preparedPlaylistDownload = { id, playlistName: name, name: filename + '.zip', url: URL.createObjectURL(archive), total: job.total,
+    preparedPlaylistDownload = { id, signature: job.signature, playlistName: name, name: filename + '.zip', url: URL.createObjectURL(archive), total: job.total,
       unsaved: job.unsaved, trackIds: job.trackIds };
     announce(t('歌单打包完成，可保存 ZIP 到本地。', 'The playlist ZIP is ready to save.'));
   } catch (error) {
-    const failure = error.cause ? error.message : displayError(error, t('无法下载歌单。', 'Could not download the playlist.'));
+    if (job.epoch !== playlistDownloadEpoch) return;
+    const failure = downloadFailureMessage(error);
     const message = signal.aborted ? t('已取消歌单下载。', 'Playlist download canceled.') : failure;
-    playlistDownloadNotice = { id, playlistName: name, message };
+    playlistDownloadNotice = { id, signature: job.signature, playlistName: name, canceled: signal.aborted, error };
     announce(message);
   }
   finally {
-    playlistDownload = undefined;
-    save();
-    render();
+    if (playlistDownload === job) playlistDownload = undefined;
+    if (job.epoch === playlistDownloadEpoch) { save(); render(); }
   }
 }
 function clearPreparedDownload(trackId) {
@@ -7587,7 +7898,6 @@ async function removeTrackFromLibrary(track, removeAudio) {
   if (compatible) URL.revokeObjectURL(compatible.url);
   compatibleMedia.delete(id);
   if (removeAudio && hasOffline(id)) await removeOffline(id);
-  state.cacheExclusions = state.cacheExclusions.filter(entry => entry !== id);
   playlistCacheFailures.delete(id);
   if (removeAudio && track.provider === 'local') {
     await removeLocal(id);
@@ -8254,6 +8564,10 @@ async function restoreBackup(file) {
     }
     if (restoringCatalog) return;
     assertCatalogWritable();
+    if (!synchronizeCacheIntent()) {
+      render();
+      return;
+    }
     requireCurrentPlaylistStorage();
     const tracks = (Array.isArray(backup.tracks) ? backup.tracks : [])
       .flatMap(track => validCloudTrack(track) ? [track] : [audiusTrackRecord(track)].filter(Boolean));
@@ -8377,6 +8691,7 @@ function portableBackupValue(backup, tracks, snapshots, baseState) {
     if (hasSettings) {
       state.settings = {
         ...defaults,
+        playlistArchiveM3u: backup.settings.playlistArchiveM3u !== false,
         shortcuts: normalizeShortcuts(backup.settings.shortcuts),
         hiddenLibrarySources: normalizeHiddenLibrarySources(backup.settings.hiddenLibrarySources),
         directCloudSources: normalizeDirectCloudSources(backup.settings.directCloudSources),
@@ -8447,6 +8762,16 @@ function applyPortableBackup(backup, tracks, snapshots) {
     return candidate.hasSettings;
 }
 function finishPortableBackup(hasSettings) {
+    pendingPlaylistCache?.controller.abort();
+    playlistPrecache?.controller.abort();
+    playlistDownloadEpoch++;
+    playlistDownload?.controller.abort();
+    playlistDownload = undefined;
+    if (preparedPlaylistDownload) URL.revokeObjectURL(preparedPlaylistDownload.url);
+    preparedPlaylistDownload = undefined;
+    playlistDownloadNotice = undefined;
+    downloadTaskHidden = false;
+    downloadTaskPinnedOpen = false;
     if (hasSettings) {
       if (!state.settings.onlineCover) stopAutomaticArtwork(artworkRequests);
       if (!state.settings.artistImageEngine) stopAutomaticArtwork(portraitRequests);
@@ -8524,12 +8849,24 @@ function runKeyboardShortcut(action) {
   }
 }
 const actions = {
+  'mobile-install-help': mobileInstallHelp,
+  'reset-cache-intent': () => confirmAction(t('重设自动缓存设置', 'Reset automatic cache settings'),
+    t('停止当前自动缓存并清除自动缓存设置？已下载音频会保留。', 'Stop automatic caching and reset its settings? Downloaded audio is kept.'), 'confirm-reset-cache-intent'),
+  'confirm-reset-cache-intent': async () => {
+    dialog.close();
+    if (await changeCacheIntent(() => {}, { reset: true })) { save(); render(); }
+  },
+  'reload-offline-storage': () => location.reload(),
   'toggle-download-tasks': () => {
     downloadTaskHidden = !$('#download-task-panel').hidden;
     downloadTaskPinnedOpen = !downloadTaskHidden;
     updateDownloadTaskPanel();
   },
-  'hide-download-tasks': () => { downloadTaskHidden = true; updateDownloadTaskPanel(); $('#download-tasks').focus(); },
+  'hide-download-tasks': () => {
+    downloadTaskHidden = true;
+    updateDownloadTaskPanel();
+    (immersive ? $('.immersive-close button') : $('#download-tasks'))?.focus({ preventScroll: true });
+  },
   'open-download-playlist': () => {
     const task = playlistDownload || playlistDownloadNotice || preparedPlaylistDownload;
     if (task && state.playlists.some(list => list.id === task.id)) go('playlist/' + task.id);
@@ -8600,6 +8937,7 @@ const actions = {
   'play-saved-video': target => void playSavedVideo(target.dataset.id),
   'remove-saved-video': target => void removeSavedVideo(target.dataset.id),
   'close-cloud-video': closeCloudVideo,
+  'video-fullscreen': toggleVideoTheater,
   'play-chinese-music': target => playChineseMusic(target.dataset.id),
   'retry-chinese-music': () => loadChineseMusic(chineseMusicSearch.query),
   'show-mandopop': () => selectAudiusGenre(mandopopChart),
@@ -8757,7 +9095,7 @@ const actions = {
   'playlist-track-down': (target, index) => movePlaylistTrack(index, 1),
   'playlist-selection-up': () => movePlaylistSelection(-1),
   'playlist-selection-down': () => movePlaylistSelection(1),
-  'toggle-playlist-cache': target => togglePlaylistCache(target.dataset.id),
+  'toggle-playlist-cache': target => togglePlaylistCache(target.dataset.id, target.dataset.cacheEnable === 'true'),
   'retry-playlist-cache': target => retryPlaylistCache(target.dataset.id),
   'precache-playlist': target => void precachePlaylist(target.dataset.id),
   'cancel-playlist-precache': () => playlistPrecache?.controller.abort(),
@@ -8789,12 +9127,12 @@ const actions = {
     }));
   },
   'delete-playlist': () => confirmAction(t('删除歌单', 'Delete Playlist'), t('确定删除这个歌单？', 'Delete this playlist?'), 'confirm-delete-playlist', route.slice(9)),
-  'confirm-delete-playlist': target => {
+  'confirm-delete-playlist': async target => {
     const { id } = target.dataset;
+    if (!await changeCacheIntent(intent => { intent.cachedPlaylistIds = intent.cachedPlaylistIds.filter(entry => entry !== id); })) return;
     state.playlists = state.playlists.filter(item => item.id !== id);
     localPlaylistSlots.delete(id);
     playlistResumeBookmarks.delete('playlist/' + id);
-    state.cachedPlaylistIds = state.cachedPlaylistIds.filter(entry => entry !== id);
     if (playlistDownload?.id === id) playlistDownload.controller.abort();
     if (preparedPlaylistDownload?.id === id) {
       URL.revokeObjectURL(preparedPlaylistDownload.url);
@@ -9135,7 +9473,16 @@ dialog.addEventListener('click', event => { if (event.target === dialog) dialog.
 dialog.addEventListener('close', cancelClosedLyricRequest);
 dialog.addEventListener('close', () => {
   dialogRevision++;
-  if (!dialog.open) $('.chinese-music-video', dialog)?.remove();
+  if (!dialog.open) {
+    if (dialog.hasAttribute('data-video-theater')) exitVideoTheater(dialog);
+    $('.chinese-music-video', dialog)?.remove();
+  }
+});
+document.addEventListener('fullscreenchange', () => {
+  const stage = $('[data-video-theater]');
+  if (!stage) return;
+  if (document.fullscreenElement === videoFullscreenTarget(stage)) stage.setAttribute('data-native-video-fullscreen', '');
+  else if (stage.hasAttribute('data-native-video-fullscreen')) setVideoTheater(stage, false);
 });
 $('.topbar').addEventListener('click', event => {
   if (!folderViewIsOpen() || event.target.closest?.('button, a, input, label')) return;
@@ -9341,6 +9688,13 @@ content.addEventListener('submit', event => {
 });
 content.addEventListener('change', event => {
   const input = event.target;
+  if (input.id === 'zip-include-playlist') {
+    state.settings.playlistArchiveM3u = input.checked;
+    save();
+    render();
+    $('#zip-include-playlist')?.focus({ preventScroll: true });
+    return;
+  }
   if (input.id === 'video-source') {
     if (input.value) void openVideoFolder(input.value);
     else {
@@ -9588,6 +9942,12 @@ document.addEventListener('keydown', event => {
   const shortcutInput = event.target.closest?.('[data-shortcut]');
   if (shortcutInput && dialog.open) { captureKeyboardShortcut(event, shortcutInput); return; }
   if (event.defaultPrevented || event.isComposing) return;
+  const videoTheater = event.key === 'Escape' && $('[data-video-theater]');
+  if (videoTheater) {
+    event.preventDefault();
+    exitVideoTheater(videoTheater);
+    return;
+  }
   const lyricFocus = document.body.hasAttribute('data-immersive-lyric-focus');
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' && !dialog.open && !lyricFocus) {
     event.preventDefault(); search.focus(); search.select(); return;
@@ -9686,6 +10046,7 @@ player.shuffle(state.settings.shuffle);
 player.repeat(state.settings.repeat);
 applySettings();
 showPanel(panelOpen);
+synchronizeCacheIntent();
 readRoute();
 const params = new URLSearchParams(location.search);
 const oauthId = cloudProviderIds.find(id => params.has(id));
@@ -9733,14 +10094,31 @@ try {
   if (error.code === 'local-library-upgrade-blocked') announceBlockedLocalLibrary();
   else announce(t('浏览器无法打开本地音乐库。', 'Could not open the local music library in this browser.'));
 }
-await hydrateOffline().catch(() => announce(t('浏览器无法打开离线歌曲存储。', 'Could not open offline music storage in this browser.')));
-try { setAudioCachePolicy(await readOfflineCachePolicy()); } catch { /* Storage errors are reported by the offline UI. */ }
+await hydrateOffline().catch(error => {
+  offlineStorageBlocked = error?.offlineStorageBlocked === true;
+  announce(offlineStorageBlocked
+    ? t('离线存储被旧标签页占用，请关闭旧页面后刷新。', 'An older tab is blocking offline storage. Close it, then reload this page.')
+    : t('浏览器无法打开离线歌曲存储。', 'Could not open offline music storage in this browser.'));
+  if (offlineStorageBlocked) render();
+});
+if (!offlineStorageBlocked) {
+  try { setAudioCachePolicy(await readOfflineCachePolicy()); } catch { /* Storage errors are reported by the offline UI. */ }
+}
 subscribeOfflineCache(policy => {
   setAudioCachePolicy(policy);
   updatePlaylistCacheStatus();
   if (route === 'offline') render();
 });
 window.addEventListener('storage', event => {
+  if (event.key === null || event.key === cacheIntentKey(cloudCatalogScope) || event.key === cloudCatalogScope) {
+    const before = JSON.stringify(normalizeCacheIntent(state));
+    const failed = Boolean(cacheIntentFault);
+    synchronizeCacheIntent();
+    if (before !== JSON.stringify(normalizeCacheIntent(state)) || failed !== Boolean(cacheIntentFault)) {
+      render();
+      schedulePlaylistCache(0);
+    }
+  }
   if (event.key === automaticCachePassKey || event.key?.startsWith(playlistCachePassMarkerPrefix)) automaticCachePass = undefined;
   if (event.key === lyricCacheEpochKey) { synchronizeLyricCacheEpoch(); refreshLyrics(); }
 });
@@ -9749,6 +10127,8 @@ subscribeCloudCatalogs(({ sources, scope }, { remote }) => {
   let changed = false;
   if (scope && scope !== cloudCatalogScope) {
     cloudCatalogScopeStale = true;
+    pendingPlaylistCache?.controller.abort();
+    playlistPrecache?.controller.abort();
     scanJob?.controller.abort();
     clearTimeout(syncTimer);
     changed = true;

@@ -77,20 +77,35 @@ test('seeks a real WebDAV video independently of the music timeline', async ({ p
     await page.locator('#video-folder').getByRole('button', { name: /跳播网盘/ }).click();
     await page.getByRole('button', { name: '网盘跳播测试.mp4', exact: true }).click();
     const video = page.locator('#cloud-video-panel video');
-    await expect(video).toHaveAttribute('controls', '');
+    const videoSeek = page.getByRole('slider', { name: '播放进度', exact: true });
+    await expect(videoSeek).toBeEnabled();
     await expect(seek).toBeHidden();
     await expect.poll(() => video.evaluate(element => element.duration)).toBeCloseTo(6, 1);
     await expect.poll(() => video.evaluate(element => element.currentTime)).toBeGreaterThan(0.1);
     await expect.poll(() => audio.evaluate(element => element.paused)).toBe(true);
     const music = await audio.evaluate(element => ({ source: element.currentSrc, time: element.currentTime }));
 
-    await video.evaluate(element => { element.pause(); element.currentTime = 4.5; });
-    await expect.poll(() => video.evaluate(element => element.seeking ? -1 : element.currentTime)).toBeCloseTo(4.5, 1);
+    await page.locator('.video-transport').getByRole('button', { name: '暂停', exact: true }).click();
+    const track = await videoSeek.boundingBox();
+    await page.mouse.move(track.x + track.width * .35, track.y + track.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(track.x + track.width * .75, track.y + track.height / 2, { steps: 4 });
+    await page.mouse.up();
+    await expect.poll(() => video.evaluate(element => element.seeking ? -1 : element.currentTime)).toBeCloseTo(4.5, 0);
     await expect.poll(() => video.evaluate(element => element.readyState)).toBeGreaterThanOrEqual(2);
     if (await page.evaluate(() => typeof window.seekActiveMedia === 'function')) {
       await page.evaluate(() => window.seekActiveMedia(2.5));
       await expect.poll(() => video.evaluate(element => element.seeking ? -1 : element.currentTime)).toBeCloseTo(2.5, 1);
     }
+    await page.getByRole('button', { name: '视频全屏' }).click();
+    await expect(page.locator('#cloud-video-panel')).toHaveAttribute('data-video-theater', '');
+    await videoSeek.press('Home');
+    await expect(videoSeek).toHaveAttribute('aria-valuetext', '0:00 / 0:06');
+    await videoSeek.press('End');
+    await expect.poll(() => video.evaluate(element => element.currentTime)).toBeCloseTo(6, 1);
+    await page.getByRole('button', { name: '退出视频全屏' }).click();
+    await expect(page.locator('#cloud-video-panel')).not.toHaveAttribute('data-video-theater');
+    expect(await video.evaluate(element => element.currentTime)).toBeCloseTo(6, 1);
     expect(await audio.evaluate(element => element.currentTime)).toBeCloseTo(music.time, 1);
     const range = await video.evaluate(async element => {
       const response = await fetch(element.src, { headers: { Range: 'bytes=1-3' } });
