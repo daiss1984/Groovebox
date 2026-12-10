@@ -14,7 +14,7 @@
 
 本机只有 Command Line Tools，没有完整 Xcode。`sh ios/checks/check.sh` 会实际编译运行四组检查：HTTPS 地址和文件名、本机真实音频文件存储、URLProtocol 模拟百度服务的异步协议与下载、跨标签下载生命周期；另检查 Swift 语法、工程引用、图标和隐私声明。这些测试不会读取现有网盘或工具凭据。
 
-[GitHub iOS 构建与原生界面验收](https://github.com/daiss1984/Groovebox/actions/workflows/ios-build.yml) 使用真实 iOS Simulator SDK。基础工程已通过 Xcode 16.4 / iOS 18.5 SDK 无签名编译及模拟器安装、首次启动；最新独立曲库和百度代码仍须以相应提交的 CI 结果为准。
+[独立版验收记录（9510ab7）](https://github.com/daiss1984/Groovebox/actions/runs/48469245362) 已通过 Xcode 16.4 / iOS 18.5 SDK 无签名编译、模拟器安装与启动、四组逻辑检查及两项原生界面用例，0 失败。删除后的文件检查确认 App 副本已移除、Inbox 原文件 SHA256 未变。后续提交以[对应 CI 结果](https://github.com/daiss1984/Groovebox/actions/workflows/ios-build.yml)为准。
 
 原生界面用例覆盖扫描真实 WAV、AVPlayer 时钟、搜索、删除与重启持久化，以及可选服务器的地址校验和失败恢复。模拟器通过不等于物理 iPhone、真实百度账号或后台锁屏验收通过。
 
