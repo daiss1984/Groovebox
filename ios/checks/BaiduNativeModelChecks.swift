@@ -15,9 +15,11 @@ private final class LifecycleRouter: @unchecked Sendable {
     private var requests: [String: Int] = [:]
     private var cancellations: [String: Int] = [:]
     private var lastPath = ""
+    private var metadataIDs: [String] = []
+    private var failingMetadata = Set<String>()
     func reset() {
         lock.lock(); defer { lock.unlock() }
-        held = [:]; holds = []; requests = [:]; cancellations = [:]; lastPath = ""
+        held = [:]; holds = []; requests = [:]; cancellations = [:]; lastPath = ""; metadataIDs = []; failingMetadata = []
     }
     func hold(_ route: String) { lock.lock(); defer { lock.unlock() }; holds.insert(route) }
     func receive(_ instance: LifecycleProtocol) {
@@ -25,6 +27,7 @@ private final class LifecycleRouter: @unchecked Sendable {
         lock.lock()
         requests[route, default: 0] += 1
         if route == "list" { lastPath = instance.fields["dir"] ?? "" }
+        if route == "metadata" { metadataIDs.append(instance.fileID) }
         let shouldHold = holds.contains(route)
         if shouldHold { held[route, default: []].append(instance) }
         lock.unlock()
@@ -34,6 +37,9 @@ private final class LifecycleRouter: @unchecked Sendable {
     func count(_ route: String) -> Int { lock.lock(); defer { lock.unlock() }; return requests[route, default: 0] }
     func cancelled(_ route: String) -> Int { lock.lock(); defer { lock.unlock() }; return cancellations[route, default: 0] }
     func listPath() -> String { lock.lock(); defer { lock.unlock() }; return lastPath }
+    func metadataOrder() -> [String] { lock.lock(); defer { lock.unlock() }; return metadataIDs }
+    func failMetadata(_ id: String) { lock.lock(); defer { lock.unlock() }; failingMetadata.insert(id) }
+    func metadataFails(_ id: String) -> Bool { lock.lock(); defer { lock.unlock() }; return failingMetadata.contains(id) }
     func release(_ route: String) {
         lock.lock(); holds.remove(route); let waiting = held.removeValue(forKey: route) ?? []; lock.unlock()
         waiting.forEach { $0.respond() }
@@ -56,6 +62,7 @@ private final class LifecycleProtocol: URLProtocol, @unchecked Sendable {
         if request.url!.path.hasSuffix("/token") { return "token" }
         return fields["method"] == "filemetas" ? "metadata" : "list"
     }
+    var fileID: String { (fields["fsids"] ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "[]")) }
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() { Self.router.receive(self) }
@@ -70,7 +77,11 @@ private final class LifecycleProtocol: URLProtocol, @unchecked Sendable {
         case "device": payload = Data(#"{"user_code":"ABCD-1234","device_code":"lifecycle-device","verification_url":"https://openapi.baidu.com/device","expires_in":300,"interval":5}"#.utf8)
         case "token": payload = Data(#"{"access_token":"lifecycle-access","refresh_token":"lifecycle-refresh","expires_in":3600}"#.utf8)
         case "metadata":
-            payload = Data(("{\"errno\":0,\"list\":[" + Self.entryJSON.dropLast() + ",\"dlink\":\"https://d.pcs.baidu.com/file\"}]}").utf8)
+            if Self.router.metadataFails(fileID) { payload = Data(#"{"errno":31066}"#.utf8) }
+            else {
+                let name = fileID == "9007199254740993" ? "song.flac" : fileID + ".flac"
+                payload = try! JSONSerialization.data(withJSONObject: ["errno":0,"list":[["fs_id":fileID,"server_filename":name,"path":"/Music/"+name,"isdir":0,"size":12,"dlink":"https://d.pcs.baidu.com/file"]]])
+            }
         case "download": payload = Self.original
         default: payload = Data(("{\"errno\":0,\"list\":[" + Self.entryJSON + "]}").utf8)
         }
@@ -110,7 +121,12 @@ private struct BaiduNativeModelChecks {
         try await downloadSurvivesTabs(heldRoute: "download")
         try await authorizationLeavesBeforeGrant()
         try await explicitCancellationAndOwnership()
+        try await batchOrderFailuresAndTabs()
+        try await batchCancellationStopsRemaining()
+        try await batchCancellationPreservesSaved()
+        try await batchCancellationDuringImport()
         print("PASS native Baidu model lifecycle: metadata/download survive leave+restore with exact bytes and one import; early authorization cancels; explicit cancel/disconnect stop downloads; old tasks cannot clear new busy")
+        print("PASS native Baidu batch: sequential deduplicated originals, download/import failure isolation, tab continuity, exact completion counts, temp cleanup, cancellation prevents remaining imports")
     }
 
     @MainActor
@@ -198,5 +214,101 @@ private struct BaiduNativeModelChecks {
         try await waitFor("disconnect cancellation") { router.cancelled("download") == 2 }
         router.release("download")
         try require(!model.connected && imports == 0 && (try vault.load()) == nil, "disconnect retained credentials or imported cancelled audio")
+    }
+
+    @MainActor
+    static func entry(_ id: String) throws -> BaiduNativeFile {
+        let data = try JSONSerialization.data(withJSONObject: ["fs_id":id,"server_filename":id+".flac","path":"/Music/"+id+".flac","isdir":0,"size":12])
+        return try JSONDecoder().decode(BaiduNativeFile.self, from: data)
+    }
+
+    @MainActor
+    static func batchOrderFailuresAndTabs() async throws {
+        let (model, _, _) = try await connectedModel()
+        let router = LifecycleProtocol.router
+        let first = model.files[0], second = try entry("9007199254740994"), third = try entry("9007199254740995"), fourth = try entry("9007199254740996")
+        router.failMetadata(second.id)
+        router.hold("metadata")
+        let initialLists = router.count("list")
+        var imported: [String] = [], temporary: [URL] = []
+        model.downloadFiles([first, first, second, third, fourth]) { url, name in
+            try require(try Data(contentsOf: url) == LifecycleProtocol.original, "batch changed original bytes")
+            temporary.append(url)
+            if name == third.name { throw LifecycleFailure(message: "fixture import failure") }
+            imported.append(name)
+        }
+        try await waitFor("batch first metadata held") { router.count("metadata") == 1 }
+        model.leave(); await model.restore()
+        try require(model.busy && router.count("list") == initialLists && router.count("download") == 0, "batch tab switch cancelled or duplicated requests")
+        router.release("metadata")
+        try await waitFor("batch completion") { !model.busy }
+        try require(router.metadataOrder() == [first.id, second.id, third.id, fourth.id], "batch is not sequential/deduplicated or stopped at a failure")
+        try require(imported == [first.name, fourth.name], "batch successful imports missing, reordered, or duplicated")
+        try require(model.downloads.map(\.state) == [.saved, .failed, .failed, .saved], "batch per-file states incorrect")
+        try require(model.savedCount == 2 && model.failedCount == 2, "batch completion statistics incorrect")
+        try require(temporary.count == 3 && temporary.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) }, "success/failure left batch temporary files")
+        try require(model.message?.contains("已保存 2 首，失败 2 首") == true, "batch completion omitted actual counts")
+    }
+
+    @MainActor
+    static func batchCancellationStopsRemaining() async throws {
+        let (model, _, _) = try await connectedModel()
+        let router = LifecycleProtocol.router
+        router.hold("download")
+        var imports = 0
+        model.downloadFiles([model.files[0], try entry("9007199254740994")]) { _, _ in imports += 1 }
+        try await waitFor("batch held download") { router.count("download") == 1 }
+        model.cancel()
+        try await waitFor("batch cancelled transfer") { router.cancelled("download") == 1 }
+        router.release("download")
+        try await Task.sleep(for: .milliseconds(50))
+        try require(imports == 0 && router.count("metadata") == 1 && router.count("download") == 1, "cancelled batch imported or requested later file")
+        try require(!model.busy && model.downloads.map(\.state) == [.cancelled, .cancelled], "cancelled batch states incorrect")
+        try require(model.savedCount == 0 && model.failedCount == 0, "cancellation counted as completion/failure")
+    }
+
+    @MainActor
+    static func batchCancellationPreservesSaved() async throws {
+        let (model, _, _) = try await connectedModel()
+        let router = LifecycleProtocol.router
+        var imports = 0
+        model.downloadFiles([model.files[0], try entry("9007199254740994"), try entry("9007199254740995")]) { _, _ in
+            imports += 1
+            router.hold("download")
+        }
+        try await waitFor("second transfer held after first import") { router.count("download") == 2 }
+        try require(model.savedCount == 1 && imports == 1, "first completed import not recorded")
+        model.cancel()
+        try await waitFor("second transfer cancellation") { router.cancelled("download") == 1 }
+        router.release("download")
+        try await Task.sleep(for: .milliseconds(50))
+        try require(imports == 1 && router.count("metadata") == 2 && router.count("download") == 2, "partial cancellation imported or started the third file")
+        try require(model.downloads.map(\.state) == [.saved, .cancelled, .cancelled] && model.savedCount == 1, "partial cancellation lost saved success or left pending work")
+    }
+
+    @MainActor
+    static func batchCancellationDuringImport() async throws {
+        let (model, _, _) = try await connectedModel()
+        let router = LifecycleProtocol.router
+        var releaseImport: CheckedContinuation<Void, Never>?
+        var temporary: URL?, callbackExited = false, imports = 0
+        defer { releaseImport?.resume() }
+        model.downloadFiles([model.files[0], try entry("9007199254740994")]) { url, _ in
+            defer { callbackExited = true }
+            temporary = url
+            // NativeMusicModel checks cancellation after its metadata await,
+            // immediately before committing the app-owned copy.
+            await withCheckedContinuation { releaseImport = $0 }
+            try Task.checkCancellation()
+            imports += 1
+        }
+        try await waitFor("import metadata await") { releaseImport != nil }
+        model.cancel()
+        releaseImport?.resume(); releaseImport = nil
+        try await waitFor("cancelled import cleanup") {
+            callbackExited && temporary.map { !FileManager.default.fileExists(atPath: $0.path) } == true
+        }
+        try require(imports == 0 && router.count("metadata") == 1 && router.count("download") == 1, "cancelled import committed or continued the queue")
+        try require(!model.busy && model.downloads.map(\.state) == [.cancelled, .cancelled] && model.savedCount == 0, "cancelled import was reported as saved")
     }
 }

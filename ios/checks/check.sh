@@ -35,7 +35,7 @@ assert {x['NSPrivacyAccessedAPIType']:x['NSPrivacyAccessedAPITypeReasons'] for x
  'NSPrivacyAccessedAPICategoryUserDefaults':['CA92.1'],
  'NSPrivacyAccessedAPICategoryFileTimestamp':['C617.1','3B52.1']}
 print('PASS bundled privacy reasons: app settings, own-container and user-selected file metadata')
-info=plistlib.loads(Path('Groovebox/Info.plist').read_bytes());assert 'UIBackgroundModes' not in info and 'NSAppTransportSecurity' not in info
+info=plistlib.loads(Path('Groovebox/Info.plist').read_bytes());assert info.get('UIBackgroundModes')==['audio'] and 'NSAppTransportSecurity' not in info
 scheme=ET.parse('Groovebox.xcodeproj/xcshareddata/xcschemes/Groovebox.xcscheme')
 test_target='B50000000000000000000001'
 assert test_target in o[p['rootObject']]['targets']

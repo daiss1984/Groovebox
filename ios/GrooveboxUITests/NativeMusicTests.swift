@@ -27,9 +27,9 @@ final class NativeMusicTests: XCTestCase {
         // Menu identifiers have a different prefix; query the actual track buttons.
         let tracks = rows.matching(NSPredicate(format: "NOT (identifier BEGINSWITH %@)", "native-track-menu-"))
         XCTAssertTrue(tracks.firstMatch.waitForExistence(timeout: 15))
-        XCTAssertEqual(tracks.count, 1)
+        XCTAssertEqual(tracks.count, 2)
         tracks.firstMatch.tap()
-        XCTAssertEqual(app.staticTexts["native-now-playing"].label, "Native integration tone")
+        XCTAssertEqual(app.staticTexts["native-now-playing"].label, "Native integration tone A")
         let elapsed = app.staticTexts["native-elapsed"]
         let clockMoves = XCTNSPredicateExpectation(predicate: NSPredicate { element, _ in
             guard let label = (element as? XCUIElement)?.label else { return false }
@@ -39,8 +39,21 @@ final class NativeMusicTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [clockMoves], timeout: 20), .completed, "A real native AVPlayer must advance the WAV clock.")
         let toggle = app.buttons["native-play-toggle"]
         XCTAssertEqual(toggle.value as? String, "正在播放")
+        let beforeBackground = Self.seconds(elapsed.label)
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 4)
+        app.activate()
+        XCTAssertTrue(elapsed.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(Self.seconds(elapsed.label), beforeBackground + 2, "Native audio should continue while the simulator app is in the background.")
+        XCTAssertEqual(toggle.value as? String, "正在播放")
         toggle.tap()
         XCTAssertEqual(toggle.value as? String, "已暂停")
+
+        app.buttons["native-next"].tap()
+        XCTAssertEqual(app.staticTexts["native-now-playing"].label, "Native integration tone B")
+        app.buttons["native-previous"].tap()
+        XCTAssertEqual(app.staticTexts["native-now-playing"].label, "Native integration tone A")
+        if toggle.value as? String == "正在播放" { toggle.tap() }
 
         let search = app.textFields["native-search"]
         search.tap()
@@ -50,6 +63,7 @@ final class NativeMusicTests: XCTestCase {
         XCTAssertTrue(tracks.firstMatch.waitForExistence(timeout: 5))
         app.buttons["native-selection-toggle"].tap()
         app.buttons["native-select-all"].tap()
+        XCTAssertEqual(tracks.matching(NSPredicate(format: "value == %@", "已选择")).count, 2)
         app.buttons["native-delete-selected"].tap()
         let confirm = app.buttons["删除本App副本"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
@@ -65,5 +79,10 @@ final class NativeMusicTests: XCTestCase {
         XCTAssertEqual(tracks.count, 0, "Restart must not silently re-import the deleted copy from Inbox.")
         XCTAssertFalse(app.buttons["native-play-toggle"].isEnabled)
         XCTAssertFalse(app.staticTexts["native-storage-error"].exists)
+    }
+
+    private static func seconds(_ label: String) -> Int {
+        let parts = label.split(separator: ":").compactMap { Int($0) }
+        return parts.count == 2 ? parts[0] * 60 + parts[1] : -1
     }
 }

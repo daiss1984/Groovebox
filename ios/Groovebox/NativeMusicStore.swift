@@ -115,7 +115,12 @@ final class NativeMusicStore {
             try output.close()
         } catch { try? output.close(); throw error }
         let hash = digest.finalize().map { String(format: "%02x", $0) }.joined()
-        if let existing = catalog.first(where: { $0.sha256 == hash }) { return existing }
+        if let existing = catalog.first(where: { $0.sha256 == hash }) {
+            // The Files app can remove or replace a copy while this store stays
+            // alive. A dedupe hit only succeeds when its destination still exists.
+            guard Self.regular(root.appendingPathComponent(existing.storedName)) else { throw StoreError.missingTrack }
+            return existing
+        }
         let id = UUID()
         let storedName = id.uuidString + "." + ext
         let destination = root.appendingPathComponent(storedName)
@@ -142,7 +147,15 @@ final class NativeMusicStore {
             }
             for track in removed {
                 let original = root.appendingPathComponent(track.storedName)
-                guard Self.regular(original) else { throw StoreError.missingTrack }
+                var info = stat()
+                if lstat(original.path, &info) != 0 {
+                    // A user may have deleted this App copy in Files. Remove
+                    // its stale catalog entry, but never treat access errors
+                    // or an existing symlink/special file as a missing copy.
+                    guard errno == ENOENT else { throw StoreError.missingTrack }
+                    continue
+                }
+                guard (info.st_mode & S_IFMT) == S_IFREG else { throw StoreError.missingTrack }
                 let backup = root.appendingPathComponent(".delete-" + UUID().uuidString)
                 try fm.linkItem(at: original, to: backup)
                 backups.append((original, backup))

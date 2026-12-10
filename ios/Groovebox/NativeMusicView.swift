@@ -1,6 +1,7 @@
 import SwiftUI
 import AVFoundation
 import UniformTypeIdentifiers
+import MediaPlayer
 
 @MainActor
 final class NativeMusicModel: ObservableObject {
@@ -20,6 +21,13 @@ final class NativeMusicModel: ObservableObject {
     private var playbackObservation: NSKeyValueObservation?
     private var importCount = 0
     private var requestedPlayback = false
+    private var sessionObservers: [NSObjectProtocol] = []
+    private var remoteTargets: [(MPRemoteCommand, Any)] = []
+    private var remotePlaybackEnabled = true
+    private var remoteGeneration = UUID()
+    private var audioInterrupted = false
+    private var interruptedTrack: UUID?
+
 
     var available: Bool { store != nil }
 
@@ -40,14 +48,28 @@ final class NativeMusicModel: ObservableObject {
                 if seconds.isFinite { self.elapsed = max(0, seconds) }
                 let length = self.player.currentItem?.duration.seconds ?? 0
                 if length.isFinite && length > 0 { self.duration = length }
+                self.updateNowPlaying()
             }
         }
         playbackObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.playing = self.player.timeControlStatus == .playing
+                self.updateNowPlaying()
             }
         }
+        let notifications = NotificationCenter.default
+        sessionObservers.append(notifications.addObserver(forName: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(), queue: .main) { [weak self] notification in
+            let type = (notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue
+            let options = (notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? NSNumber)?.uintValue ?? 0
+            Task { @MainActor [weak self] in self?.handleInterruption(type: type, options: options) }
+        })
+        sessionObservers.append(notifications.addObserver(forName: AVAudioSession.routeChangeNotification, object: AVAudioSession.sharedInstance(), queue: .main) { [weak self] notification in
+            let reason = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.uintValue
+            Task { @MainActor [weak self] in
+                if reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { self?.pause() }
+            }
+        })
     }
 
     deinit {
@@ -55,6 +77,8 @@ final class NativeMusicModel: ObservableObject {
         if let completionObserver { NotificationCenter.default.removeObserver(completionObserver) }
         itemObservation?.invalidate()
         playbackObservation?.invalidate()
+        for observer in sessionObservers { NotificationCenter.default.removeObserver(observer) }
+        for (command, target) in remoteTargets { command.removeTarget(target) }
     }
 
     private func library() throws -> NativeMusicStore {
@@ -109,10 +133,14 @@ final class NativeMusicModel: ObservableObject {
     }
 
     func play(_ track: NativeTrack) {
+        guard remotePlaybackEnabled else { return }
+        interruptedTrack = nil
         do {
             let url = try library().fileURL(for: track.id)
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
             try AVAudioSession.sharedInstance().setActive(true)
+            // Invalidate commands queued for the previous item before replacing it.
+            invalidateRemoteCommands()
             clearItemObservers()
             let item = AVPlayerItem(url: url)
             current = track
@@ -137,21 +165,69 @@ final class NativeMusicModel: ObservableObject {
             }
             requestedPlayback = true
             player.play()
+            updateNowPlaying()
         } catch { self.error = error.localizedDescription }
     }
 
-    func pause() { requestedPlayback = false; player.pause(); playing = false }
+    func pause() {
+        interruptedTrack = nil
+        requestedPlayback = false
+        player.pause()
+        playing = false
+        updateNowPlaying()
+    }
+
+    /// The optional Web player owns system playback while its tab is selected.
+    func setRemotePlaybackEnabled(_ enabled: Bool) {
+        guard enabled != remotePlaybackEnabled else { return }
+        if !enabled { pause() }
+        remotePlaybackEnabled = enabled
+        if !enabled {
+            invalidateRemoteCommands()
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        } else { updateNowPlaying() }
+    }
+
+    private func resumePlayback() {
+        guard remotePlaybackEnabled, current != nil else { return }
+        interruptedTrack = nil
+        if duration > 0 && elapsed >= duration - 0.1 { seek(to: 0) }
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+            try AVAudioSession.sharedInstance().setActive(true)
+            requestedPlayback = true
+            player.play()
+            updateNowPlaying()
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func handleInterruption(type: UInt?, options: UInt) {
+        guard let type, let interruption = AVAudioSession.InterruptionType(rawValue: type) else { return }
+        switch interruption {
+        case .began:
+            guard remotePlaybackEnabled, !audioInterrupted else { return }
+            audioInterrupted = true
+            let resume = requestedPlayback ? current?.id : nil
+            pause()
+            interruptedTrack = resume
+        case .ended:
+            guard audioInterrupted else { return }
+            audioInterrupted = false
+            let resume = interruptedTrack
+            interruptedTrack = nil
+            if remotePlaybackEnabled, let resume, current?.id == resume,
+               AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume) {
+                resumePlayback()
+            }
+        @unknown default: pause()
+        }
+    }
 
     func togglePlayback() {
-        if playing { pause() }
-        else if current != nil {
-            if duration > 0 && elapsed >= duration - 0.1 { seek(to: 0) }
-            do {
-                try AVAudioSession.sharedInstance().setActive(true)
-                requestedPlayback = true
-                player.play()
-            } catch { self.error = error.localizedDescription }
-        } else if let first = tracks.first { play(first) }
+        guard remotePlaybackEnabled else { return }
+        if playing || requestedPlayback { pause() }
+        else if current != nil { resumePlayback() }
+        else if let first = tracks.first { play(first) }
     }
 
     func seek(to seconds: Double) {
@@ -159,6 +235,7 @@ final class NativeMusicModel: ObservableObject {
         let position = min(max(0, seconds), max(duration, 0))
         player.seek(to: CMTime(seconds: position, preferredTimescale: 600))
         elapsed = position
+        updateNowPlaying()
     }
 
     func next() {
@@ -185,11 +262,78 @@ final class NativeMusicModel: ObservableObject {
                 clearItemObservers()
                 player.replaceCurrentItem(with: nil)
                 self.current = nil
+                invalidateRemoteCommands()
                 playing = false
                 elapsed = 0
                 duration = 0
             }
+            updateNowPlaying()
         } catch { self.error = error.localizedDescription }
+    }
+
+    private func invalidateRemoteCommands() {
+        remoteGeneration = UUID()
+        for (command, target) in remoteTargets { command.removeTarget(target) }
+        remoteTargets.removeAll()
+    }
+
+    private func installRemoteCommands() {
+        guard remoteTargets.isEmpty else { return }
+        let center = MPRemoteCommandCenter.shared()
+        let generation = remoteGeneration
+        func add(_ command: MPRemoteCommand, _ action: @escaping @MainActor @Sendable (NativeMusicModel, Double?) -> Void) {
+            let target = command.addTarget { [weak self] event in
+                guard self != nil else { return .commandFailed }
+                // Extract a Sendable scalar before hopping to the MainActor.
+                let position = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime
+                Task { @MainActor [weak self] in
+                    guard let self, self.remotePlaybackEnabled, self.remoteGeneration == generation,
+                          self.current != nil else { return }
+                    action(self, position)
+                }
+                return .success
+            }
+            remoteTargets.append((command, target))
+        }
+        add(center.playCommand) { model, _ in model.resumePlayback() }
+        add(center.pauseCommand) { model, _ in model.pause() }
+        add(center.togglePlayPauseCommand) { model, _ in model.togglePlayback() }
+        add(center.nextTrackCommand) { model, _ in model.next() }
+        add(center.previousTrackCommand) { model, _ in model.previous() }
+        add(center.changePlaybackPositionCommand) { model, position in
+            if let position { model.seek(to: position) }
+        }
+    }
+
+    private func updateNowPlaying() {
+        // Do not overwrite the optional Web player's system media state.
+        guard remotePlaybackEnabled else { return }
+        guard let current else {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            for (command, _) in remoteTargets { command.isEnabled = false }
+            return
+        }
+        installRemoteCommands()
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: current.title,
+            MPMediaItemPropertyArtist: current.artist,
+            MPMediaItemPropertyAlbumTitle: current.album,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
+            MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
+            MPNowPlayingInfoPropertyIsLiveStream: false
+        ]
+        if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.isEnabled = true
+        center.pauseCommand.isEnabled = true
+        center.togglePlayPauseCommand.isEnabled = true
+        let index = tracks.firstIndex { $0.id == current.id }
+        center.nextTrackCommand.isEnabled = index.map { $0 + 1 < tracks.count } ?? false
+        center.previousTrackCommand.isEnabled = index != nil
+        center.changePlaybackPositionCommand.isEnabled = duration > 0
     }
 
     private func clearItemObservers() {

@@ -1,6 +1,14 @@
 import Foundation
 import Combine
 
+struct BaiduNativeDownload: Identifiable {
+    enum State: String { case pending = "等待下载", downloading = "正在下载", saved = "已保存", failed = "失败", cancelled = "已取消" }
+    let id: String
+    let name: String
+    var state: State
+    var detail: String?
+}
+
 @MainActor
 final class BaiduNativeModel: ObservableObject {
     @Published var appKey = ""
@@ -12,6 +20,9 @@ final class BaiduNativeModel: ObservableObject {
     @Published var path = "/"
     @Published var files: [BaiduNativeFile] = []
     @Published var nextOffset: Int?
+    @Published private(set) var downloads: [BaiduNativeDownload] = []
+    var savedCount: Int { downloads.filter { $0.state == .saved }.count }
+    var failedCount: Int { downloads.filter { $0.state == .failed }.count }
     private enum OperationKind { case authorization, list, download, disconnect }
     private var operationKind: OperationKind?
     private var owner = UUID()
@@ -39,6 +50,7 @@ final class BaiduNativeModel: ObservableObject {
     }
 
     private func begin(_ kind: OperationKind) -> UUID {
+        cancelPendingDownloads()
         operation?.cancel()
         owner = UUID(); operationKind = kind; busy = true; grant = nil
         return owner
@@ -78,9 +90,19 @@ final class BaiduNativeModel: ObservableObject {
     }
 
     func cancel() {
+        let wasDownload = operationKind == .download
+        cancelPendingDownloads()
         owner = UUID()
         operation?.cancel(); operation = nil; operationKind = nil
         busy = false; grant = nil
+        if wasDownload { message = "已取消未完成任务，已保存的歌曲会保留在本机音乐。" }
+    }
+
+    private func cancelPendingDownloads() {
+        guard operationKind == .download else { return }
+        for index in downloads.indices where downloads[index].state == .pending || downloads[index].state == .downloading {
+            downloads[index].state = .cancelled
+        }
     }
 
     func disconnect() {
@@ -118,18 +140,45 @@ final class BaiduNativeModel: ObservableObject {
     }
 
     func download(_ file: BaiduNativeFile, onDownload: @escaping @MainActor (URL, String) async throws -> Void) {
+        startDownloads([file], playAfterImport: true, onSave: onDownload)
+    }
+
+    func downloadFiles(_ files: [BaiduNativeFile], onSave: @escaping @MainActor (URL, String) async throws -> Void) {
+        startDownloads(files, playAfterImport: false, onSave: onSave)
+    }
+
+    private func startDownloads(_ files: [BaiduNativeFile], playAfterImport: Bool, onSave: @escaping @MainActor (URL, String) async throws -> Void) {
         guard let client else { return }
-        let id = begin(.download); message = "正在下载原文件：" + file.name
+        var seen = Set<String>()
+        let queue = files.filter { $0.isAudio && seen.insert($0.id).inserted }
+        guard !queue.isEmpty else { message = "请先选择音乐文件。"; return }
+        let id = begin(.download)
+        downloads = queue.map { BaiduNativeDownload(id: $0.id, name: $0.name, state: .pending) }
+        message = "正在依次下载原文件，完成后可在“本机音乐”打开。"
         operation = Task {
             defer { finish(id) }
-            do {
-                let url = try await client.download(file)
-                defer { BaiduNativeClient.removeTemporaryDownload(url) }
+            for (index, file) in queue.enumerated() {
                 guard active(id) else { return }
-                try await onDownload(url, file.name)
+                downloads[index].state = .downloading
+                do {
+                    let url = try await client.download(file)
+                    defer { BaiduNativeClient.removeTemporaryDownload(url) }
+                    guard active(id) else { return }
+                    try await onSave(url, file.name)
+                    guard active(id) else { return }
+                    downloads[index].state = .saved
+                } catch {
+                    guard active(id) else { return }
+                    downloads[index].state = .failed
+                    downloads[index].detail = (error as? BaiduNativeError)?.errorDescription ?? "无法保存此音乐，请稍后重试。"
+                }
                 guard active(id) else { return }
+            }
+            if playAfterImport && savedCount == 1 {
                 message = "已保存到本地音乐并开始播放。"
-            } catch { report(error, owner: id) }
+            } else {
+                message = "下载完成：已保存 \(savedCount) 首，失败 \(failedCount) 首。请在“本机音乐”打开；已保存的原文件可离线播放。"
+            }
         }
     }
 

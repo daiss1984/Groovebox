@@ -92,6 +92,86 @@ import CryptoKit
         try check(store.tracks == [second])
         try check(try Data(contentsOf: store.fileURL(for: second.id)) == changed)
         try check(Set(try fm.contentsOfDirectory(atPath: root.path)) == beforeFiles)
-        print("PASS native local music: real audio SHA256, byte dedupe, same-name variants, persistence, deletion isolation, Inbox scan, symlink/type/path/corrupt/missing catalog rejection, commit rollback")
+        // Multiple selected songs are removed in one catalog transaction; the
+        // unrelated song and all user-owned source bytes survive a restart.
+        let batchRoot = base.appendingPathComponent("BatchLibrary")
+        let batch = try NativeMusicStore(root: batchRoot)
+        var batchTracks: [NativeTrack] = []
+        var batchSources: [(url: URL, bytes: Data)] = []
+        for index in 1...3 {
+            let audio = asset.deletingLastPathComponent().appendingPathComponent("demo-\(index).m4a")
+            let audioBytes = try Data(contentsOf: audio)
+            let userFile = external.appendingPathComponent("batch-\(index).m4a")
+            try audioBytes.write(to: userFile)
+            batchSources.append((userFile, audioBytes))
+            batchTracks.append(try batch.importFile(userFile))
+        }
+        let removedURLs = try [batchTracks[0], batchTracks[2]].map { try batch.fileURL(for: $0.id) }
+        try batch.remove(ids: [batchTracks[0].id, batchTracks[2].id, UUID()])
+        try check(batch.tracks == [batchTracks[1]])
+        try check(try NativeMusicStore(root: batchRoot).tracks == [batchTracks[1]])
+        for removedURL in removedURLs { try check(!fm.fileExists(atPath: removedURL.path)) }
+        for source in batchSources { try check(try Data(contentsOf: source.url) == source.bytes) }
+        try check(try Data(contentsOf: batch.fileURL(for: batchTracks[1].id)) == batchSources[1].bytes)
+        try check(!(try fm.contentsOfDirectory(atPath: batchRoot.path)).contains { $0.hasPrefix(".delete-") })
+
+        // Files exposes this container to the user. If a stored copy vanishes
+        // while the app is running, dedupe must not falsely report an import
+        // success that still resolves to a missing file.
+        let missingRoot = base.appendingPathComponent("MissingCopyLibrary")
+        let missing = try NativeMusicStore(root: missingRoot)
+        let lost = try missing.importFile(duplicate)
+        try fm.removeItem(at: missing.fileURL(for: lost.id))
+        let missingCatalog = try Data(contentsOf: missingRoot.appendingPathComponent("catalog.json"))
+        do { _ = try missing.importFile(duplicate); fatalError("Missing duplicate falsely reported successful import") }
+        catch NativeMusicStore.StoreError.missingTrack {}
+        try check(try Data(contentsOf: missingRoot.appendingPathComponent("catalog.json")) == missingCatalog)
+        try check(try Data(contentsOf: duplicate) == bytes)
+        try check(!(try fm.contentsOfDirectory(atPath: missingRoot.path)).contains { $0.hasPrefix(".import-") })
+        let lostURL = missingRoot.appendingPathComponent(lost.storedName)
+        try fm.createSymbolicLink(at: lostURL, withDestinationURL: duplicate)
+        do { _ = try missing.importFile(duplicate); fatalError("Symlink duplicate falsely reported successful import") }
+        catch NativeMusicStore.StoreError.missingTrack {}
+        try check(try fm.destinationOfSymbolicLink(atPath: lostURL.path) == duplicate.path)
+        try check(try Data(contentsOf: duplicate) == bytes)
+        try check(try Data(contentsOf: missingRoot.appendingPathComponent("catalog.json")) == missingCatalog)
+        do { try missing.remove(ids: [lost.id]); fatalError("Symlink entry deletion accepted") }
+        catch NativeMusicStore.StoreError.missingTrack {}
+        try check(try fm.destinationOfSymbolicLink(atPath: lostURL.path) == duplicate.path)
+        try check(try Data(contentsOf: duplicate) == bytes)
+        try check(try Data(contentsOf: missingRoot.appendingPathComponent("catalog.json")) == missingCatalog)
+        try fm.removeItem(at: lostURL)
+        let normal = try missing.importFile(source)
+        let survivor = try missing.importFile(batchSources[1].url)
+        let normalURL = try missing.fileURL(for: normal.id)
+        let mixedCatalogURL = missingRoot.appendingPathComponent("catalog.json")
+        let mixedCatalog = try Data(contentsOf: mixedCatalogURL)
+        try fm.removeItem(at: mixedCatalogURL)
+        try fm.createDirectory(at: mixedCatalogURL, withIntermediateDirectories: false)
+        let mixedBeforeFiles = Set(try fm.contentsOfDirectory(atPath: missingRoot.path))
+        do { try missing.remove(ids: [lost.id, normal.id]); fatalError("Blocked mixed deletion succeeded") }
+        catch NativeMusicStore.StoreError.invalidCatalog {}
+        try check(missing.tracks == [lost, normal, survivor])
+        try check(try Data(contentsOf: normalURL) == changed)
+        try check(Set(try fm.contentsOfDirectory(atPath: missingRoot.path)) == mixedBeforeFiles)
+        try fm.removeItem(at: mixedCatalogURL)
+        try mixedCatalog.write(to: mixedCatalogURL)
+        // A missing copy must be removable together with a valid copy. Until
+        // this succeeds, missing-copy dedupe rejection otherwise traps the row.
+        try missing.remove(ids: [lost.id, normal.id])
+        try check(missing.tracks == [survivor])
+        try check(try NativeMusicStore(root: missingRoot).tracks == [survivor])
+        try check(!fm.fileExists(atPath: lostURL.path) && !fm.fileExists(atPath: normalURL.path))
+        try check(try Data(contentsOf: missing.fileURL(for: survivor.id)) == batchSources[1].bytes)
+        try check(try Data(contentsOf: source) == changed)
+        try check(try Data(contentsOf: duplicate) == bytes)
+        try check(try Data(contentsOf: batchSources[1].url) == batchSources[1].bytes)
+        try check(!(try fm.contentsOfDirectory(atPath: missingRoot.path)).contains { $0.hasPrefix(".delete-") })
+        // Explicitly removing the stale row allows importing that source anew.
+        let recovered = try missing.importFile(duplicate)
+        try check(recovered.id != lost.id && recovered.sha256 == lost.sha256)
+        try check(try Data(contentsOf: missing.fileURL(for: recovered.id)) == bytes)
+        try check(try NativeMusicStore(root: missingRoot).tracks == [survivor, recovered])
+        print("PASS native local music: real audio SHA256, byte dedupe, missing-copy rejection/recovery, same-name variants, persistence, multi-song/mixed-missing deletion isolation, Inbox scan, symlink/type/path/corrupt/missing catalog rejection, commit rollback")
     }
 }

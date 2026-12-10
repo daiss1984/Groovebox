@@ -11,11 +11,14 @@ struct GrooveboxApp: App {
             TabView(selection: $tab) {
                 NativeMusicView(model: music)
                     .tabItem { Label("本机音乐", systemImage: "music.note.house") }.tag(MusicTab.local)
-                BaiduNativeView { url, name in
+                BaiduNativeView(onDownload: { url, name in
                     let track = try await music.importDownloadedFile(url, originalName: name)
                     tab = .local
+                    music.setRemotePlaybackEnabled(true)
                     music.play(track)
-                }
+                }, onSave: { url, name in
+                    _ = try await music.importDownloadedFile(url, originalName: name)
+                })
                 .tabItem { Label("百度网盘", systemImage: "cloud") }.tag(MusicTab.baidu)
                 Group {
                     // A saved server must not be contacted on a native-only launch.
@@ -25,7 +28,7 @@ struct GrooveboxApp: App {
                 .tabItem { Label("服务器", systemImage: "server.rack") }.tag(MusicTab.server)
             }
             .onChange(of: tab) { _, newValue in
-                if newValue == .server { music.pause() }
+                music.setRemotePlaybackEnabled(newValue != .server)
             }
         }
     }
@@ -105,7 +108,7 @@ struct ServerSettings: View {
                     }
                 }
                 Section {
-                    Text("这是 iPhone 原生安装容器，播放器界面来自你的 Groovebox Web 服务器。请先部署可达且证书有效的 HTTPS 服务；电脑上的 localhost 不能供手机访问。")
+                    Text("这是可选的网页播放器入口。本机音乐和百度网盘可以独立使用，无需设置服务器。若要连接已有 Groovebox 网页服务，请填写手机可访问的 HTTPS 地址；电脑上的 localhost 无法供手机访问。")
                     Text("账号在播放器中连接。服务器地址不应包含任何账号或密码。外部网页会交给系统浏览器打开；常规浏览器跳转 OAuth 尚未打通，因 Safari 与本 App 的授权 Cookie 隔离；设备码、二维码或手动凭证方式需分别真机验证。")
                     Text("下载完成后可通过系统分享保存到“文件”。后台播放、离线容量及文件格式兼容性受 iOS 和 WebKit 限制，需要真机验证。")
                 }
@@ -139,4 +142,3 @@ struct DownloadList: View {
         }
     }
 }
-
