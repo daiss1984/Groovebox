@@ -63,7 +63,8 @@ jobs:
             -parallel-testing-enabled NO \
             -only-testing:GrooveboxUITests \
             CODE_SIGNING_ALLOWED=NO test 2>&1 | tee "$RUNNER_TEMP/ios-ui-tests.log"
-          python3 ios/checks/native-fixture.py verify "$RUNNER_TEMP/native-fixture.json"
+          container=$(xcrun simctl get_app_container "$device" com.shaoshuaidai.musicer.groovebox.ios data)
+          python3 ios/checks/native-fixture.py verify "$RUNNER_TEMP/native-fixture.json" "$container"
       - name: Export native UI failure screenshots
         if: always()
         continue-on-error: true
