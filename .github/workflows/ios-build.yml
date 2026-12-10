@@ -38,12 +38,24 @@ jobs:
           echo "GROOVEBOX_SIMULATOR_DEVICE=$device" >> "$GITHUB_ENV"
           xcrun simctl boot "$device"
           xcrun simctl bootstatus "$device" -b
+      - name: Build the native UI test runner
+        timeout-minutes: 5
+        run: |
+          set -xo pipefail
+          xcodebuild -project ios/Groovebox.xcodeproj -scheme Groovebox \
+            -destination "platform=iOS Simulator,id=$GROOVEBOX_SIMULATOR_DEVICE" \
+            -derivedDataPath "$RUNNER_TEMP/groovebox-ios-build" \
+            CODE_SIGNING_ALLOWED=NO build-for-testing 2>&1 | tee "$RUNNER_TEMP/ios-test-build.log"
       - name: Install, launch and capture the app
-        timeout-minutes: 3
+        timeout-minutes: 4
         run: |
           set -xo pipefail
           device="$GROOVEBOX_SIMULATOR_DEVICE"
           xcrun simctl install "$device" "$RUNNER_TEMP/groovebox-ios-build/Build/Products/Debug-iphonesimulator/Groovebox.app"
+          runner="$RUNNER_TEMP/groovebox-ios-build/Build/Products/Debug-iphonesimulator/GrooveboxUITests-Runner.app"
+          runner_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$runner/Info.plist")
+          xcrun simctl install "$device" "$runner"
+          xcrun simctl get_app_container "$device" "$runner_id" app
           container=$(xcrun simctl get_app_container "$device" com.shaoshuaidai.musicer.groovebox.ios data)
           python3 ios/checks/native-fixture.py stage "$container" "$RUNNER_TEMP/native-fixture.json"
           xcrun simctl launch "$device" com.shaoshuaidai.musicer.groovebox.ios
@@ -62,7 +74,7 @@ jobs:
             -resultBundlePath "$RUNNER_TEMP/ios-ui-tests.xcresult" \
             -parallel-testing-enabled NO \
             -only-testing:GrooveboxUITests \
-            CODE_SIGNING_ALLOWED=NO test 2>&1 | tee "$RUNNER_TEMP/ios-ui-tests.log"
+            CODE_SIGNING_ALLOWED=NO test-without-building 2>&1 | tee "$RUNNER_TEMP/ios-ui-tests.log"
           container=$(xcrun simctl get_app_container "$device" com.shaoshuaidai.musicer.groovebox.ios data)
           python3 ios/checks/native-fixture.py verify "$RUNNER_TEMP/native-fixture.json" "$container"
       - name: Export native UI failure screenshots
@@ -80,6 +92,7 @@ jobs:
           name: ios-build-log
           path: |
             ${{ runner.temp }}/ios-build.log
+            ${{ runner.temp }}/ios-test-build.log
             ${{ runner.temp }}/ios-first-launch.png
             ${{ runner.temp }}/ios-ui-tests.log
             ${{ runner.temp }}/ios-ui-tests.xcresult
