@@ -333,16 +333,19 @@ struct NativeMusicView: View {
             HStack {
                 Text(Self.time(model.elapsed)).monospacedDigit().accessibilityIdentifier("native-elapsed")
                 Slider(value: Binding(get: { min(model.elapsed, max(model.duration, 0)) }, set: { model.seek(to: $0) }), in: 0...max(model.duration, 1))
-                    .disabled(model.current == nil || model.duration <= 0).accessibilityIdentifier("native-seek-progress")
+                    .disabled(model.current == nil || model.duration <= 0).accessibilityLabel("播放进度").accessibilityIdentifier("native-seek-progress")
                 Text(Self.time(model.duration)).monospacedDigit().accessibilityIdentifier("native-duration")
             }.font(.caption)
             HStack(spacing: 36) {
                 Button { model.previous() } label: { Image(systemName: "backward.end.fill").accessibilityLabel("上一首") }
+                    .frame(minWidth: 44, minHeight: 44)
                     .disabled(model.current == nil).accessibilityIdentifier("native-previous")
                 Button { model.togglePlayback() } label: { Image(systemName: model.playing ? "pause.circle.fill" : "play.circle.fill").font(.largeTitle) }
+                    .frame(minWidth: 44, minHeight: 44)
                     .accessibilityLabel(model.playing ? "暂停" : "播放").accessibilityValue(model.playing ? "正在播放" : "已暂停")
                     .disabled(model.tracks.isEmpty).accessibilityIdentifier("native-play-toggle")
                 Button { model.next() } label: { Image(systemName: "forward.end.fill").accessibilityLabel("下一首") }
+                    .frame(minWidth: 44, minHeight: 44)
                     .disabled(model.current == nil).accessibilityIdentifier("native-next")
             }.buttonStyle(.plain).padding(.bottom, 8)
         }.padding(.horizontal).background(.regularMaterial)

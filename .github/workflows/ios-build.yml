@@ -55,6 +55,7 @@ jobs:
         run: |
           set -xo pipefail
           device="$GROOVEBOX_SIMULATOR_DEVICE"
+          python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",65534)); s.close(); print("Verified local failure-fixture port is unused")'
           xcodebuild -project ios/Groovebox.xcodeproj -scheme Groovebox \
             -destination "platform=iOS Simulator,id=$device" \
             -derivedDataPath "$RUNNER_TEMP/groovebox-ios-build" \
@@ -69,7 +70,7 @@ jobs:
         run: |
           if [ -d "$RUNNER_TEMP/ios-ui-tests.xcresult" ]; then
             xcrun xcresulttool export attachments --path "$RUNNER_TEMP/ios-ui-tests.xcresult" \
-              --output-path "$RUNNER_TEMP/ios-ui-attachments" --only-failures
+              --output-path "$RUNNER_TEMP/ios-ui-attachments"
           fi
       - name: Keep compiler diagnostics
         if: always()

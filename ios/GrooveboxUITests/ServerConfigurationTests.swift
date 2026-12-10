@@ -37,9 +37,19 @@ final class ServerConfigurationTests: XCTestCase {
         XCTAssertFalse(app.buttons["本地下载"].exists)
         XCTAssertEqual(address.value as? String, "https://u:p@x/")
 
-        // Loopback port 1 is intentionally unavailable. No account, public server,
-        // certificate bypass, launch argument or product-side test hook is used.
-        let unreachable = "https://127.0.0.1:1/"
+        let blocked = "https://127.0.0.1:1/"
+        replaceShortAddress(address, with: blocked)
+        app.buttons["连接"].tap()
+        let blockedValidation = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "此端口被 Web 标准禁用")).firstMatch
+        XCTAssertTrue(blockedValidation.waitForExistence(timeout: 5))
+        XCTAssertTrue(address.exists)
+        XCTAssertFalse(app.buttons["本地下载"].exists)
+        XCTAssertEqual(address.value as? String, blocked)
+
+        // CI verifies this ordinary high loopback port is not listening. Port 1
+        // is a Fetch bad port and is tested above as a configuration rejection.
+        // No account, public server, certificate bypass or test hook is used.
+        let unreachable = "https://127.0.0.1:65534/"
         replaceShortAddress(address, with: unreachable)
         app.buttons["连接"].tap()
         let retry = app.buttons["重试"]
