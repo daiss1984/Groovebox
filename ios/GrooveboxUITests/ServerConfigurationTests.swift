@@ -1,6 +1,18 @@
 import XCTest
 
 final class ServerConfigurationTests: XCTestCase {
+    override func tearDownWithError() throws {
+        if let run = testRun, run.failureCount > 0 {
+            let app = XCUIApplication()
+            print("[ServerConfigurationTests] Failure accessibility hierarchy:\n" + app.debugDescription)
+            let screenshot = XCTAttachment(screenshot: app.screenshot())
+            screenshot.name = "Server configuration failure screen"
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+        }
+        try super.tearDownWithError()
+    }
+
     @MainActor
     func testValidationFailureRecoveryAndPersistentServer() {
         continueAfterFailure = false
@@ -30,6 +42,9 @@ final class ServerConfigurationTests: XCTestCase {
         let unreachable = "https://127.0.0.1:1/"
         replaceShortAddress(address, with: unreachable)
         app.buttons["连接"].tap()
+        let retry = app.buttons["重试"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 30), "The error page must expose its recovery action before checking the title accessibility bridge.")
+        XCTAssertTrue(retry.isHittable)
         let failure = app.descendants(matching: .any)["server-error-title"]
         XCTAssertTrue(failure.waitForExistence(timeout: 30))
         XCTAssertTrue(failure.label.contains("无法连接播放器"))

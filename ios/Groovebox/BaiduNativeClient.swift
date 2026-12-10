@@ -64,7 +64,7 @@ struct BaiduNativeFile: Identifiable, Decodable, Sendable {
     let dlink: String?
     let errno: Int?
     var isAudio: Bool { !isDirectory && Self.audioExtensions.contains((name as NSString).pathExtension.lowercased()) }
-    static let audioExtensions: Set<String> = ["mp3", "m4a", "aac", "wav", "flac", "alac", "aif", "aiff", "ogg", "opus", "wma"]
+    static let audioExtensions: Set<String> = ["mp3", "m4a", "aac", "wav", "flac", "alac", "aif", "aiff", "ogg", "opus", "caf"]
     private enum CodingKeys: String, CodingKey { case fs_id, server_filename, filename, path, isdir, size, dlink, errno }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)

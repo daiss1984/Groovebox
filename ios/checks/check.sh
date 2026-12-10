@@ -10,6 +10,8 @@ swiftc Groovebox/NativeMusicStore.swift checks/NativeMusicChecks.swift -o "$TEMP
 "$TEMP_DIR/native-music-checks"
 swiftc Groovebox/BaiduNativeClient.swift checks/BaiduNativeChecks.swift -o "$TEMP_DIR/baidu-native-checks"
 "$TEMP_DIR/baidu-native-checks"
+swiftc -swift-version 5 Groovebox/BaiduNativeClient.swift Groovebox/BaiduNativeModel.swift checks/BaiduNativeModelChecks.swift -o "$TEMP_DIR/baidu-model-checks"
+"$TEMP_DIR/baidu-model-checks"
 swiftc -frontend -parse Groovebox/*.swift GrooveboxUITests/*.swift
 plutil -lint Groovebox/PrivacyInfo.xcprivacy Groovebox/Info.plist Groovebox.xcodeproj/project.pbxproj
 python3 - <<'PY'

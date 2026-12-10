@@ -12,7 +12,7 @@
 
 ## 验证状态
 
-本机只有 Command Line Tools，没有完整 Xcode。`sh ios/checks/check.sh` 会实际编译运行三组检查：HTTPS 地址和文件名、本机真实音频文件存储、URLProtocol 模拟百度服务的异步协议与下载；另检查 Swift 语法、工程引用、图标和隐私声明。这些测试不会读取现有网盘或工具凭据。
+本机只有 Command Line Tools，没有完整 Xcode。`sh ios/checks/check.sh` 会实际编译运行四组检查：HTTPS 地址和文件名、本机真实音频文件存储、URLProtocol 模拟百度服务的异步协议与下载、跨标签下载生命周期；另检查 Swift 语法、工程引用、图标和隐私声明。这些测试不会读取现有网盘或工具凭据。
 
 [GitHub iOS 构建与原生界面验收](https://github.com/daiss1984/Groovebox/actions/workflows/ios-build.yml) 使用真实 iOS Simulator SDK。基础工程已通过 Xcode 16.4 / iOS 18.5 SDK 无签名编译及模拟器安装、首次启动；最新独立曲库和百度代码仍须以相应提交的 CI 结果为准。
 

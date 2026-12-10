@@ -13,6 +13,7 @@ struct GrooveboxApp: App {
                     .tabItem { Label("本机音乐", systemImage: "music.note.house") }.tag(MusicTab.local)
                 BaiduNativeView { url, name in
                     let track = try await music.importDownloadedFile(url, originalName: name)
+                    tab = .local
                     music.play(track)
                 }
                 .tabItem { Label("百度网盘", systemImage: "cloud") }.tag(MusicTab.baidu)

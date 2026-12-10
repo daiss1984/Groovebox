@@ -64,6 +64,7 @@ final class NativeMusicModel: ObservableObject {
 
     /// Also used by the native Baidu client before it deletes its temporary file.
     func importDownloadedFile(_ url: URL, originalName: String) async throws -> NativeTrack {
+        try Task.checkCancellation()
         _ = try library()
         importCount += 1
         importing = true
@@ -83,6 +84,7 @@ final class NativeMusicModel: ObservableObject {
         }
         // The model owns the store on MainActor. Each synchronous mutation and
         // resulting snapshot are published together after metadata awaits.
+        try Task.checkCancellation()
         let store = try library()
         let track = try store.importFile(url, originalName: originalName, title: title, artist: artist, album: album, duration: length)
         tracks = store.tracks
