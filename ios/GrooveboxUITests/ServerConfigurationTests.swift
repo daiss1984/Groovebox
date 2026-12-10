@@ -54,9 +54,9 @@ final class ServerConfigurationTests: XCTestCase {
     @MainActor
     private func replaceShortAddress(_ field: XCUIElement, with replacement: String) {
         XCTAssertTrue(field.isHittable)
-        // These short URLs fit in the field. Tapping its trailing empty area puts
-        // the caret at the end, avoiding localized Select All menu assumptions.
-        field.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
+        // Tap the actual element, not its trailing Form-row whitespace: the
+        // latter may be hittable without giving the UITextField keyboard focus.
+        field.tap()
         let value = field.value as? String ?? ""
         if value != "https://music.example.com/" {
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: value.count))
