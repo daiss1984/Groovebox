@@ -1,10 +1,10 @@
-# Groovebox iPhone 工程（待 Xcode 编译和真机验收）
+# Groovebox iPhone 工程（已通过云端模拟器编译，待真机验收）
 
 这是可直接打开的 SwiftUI + WKWebView iPhone 安装工程，复用现有 Groovebox Web 播放器界面。它不是把播放器全部重写为 Swift，也不把 Node 服务放进手机。需先有 iPhone 能访问、证书有效的 HTTPS Groovebox 后台。电脑的 localhost 不是手机的服务器地址。
 
 ## 当前验证状态
 
-当前开发机器只有 Command Line Tools，没有完整 Xcode、iOS SDK 或模拟器。因此本目录目前是**已完成静态和 Foundation 逻辑检查的工程，尚未完成 iOS 编译、签名、IPA 导出、安装或真机测试**；不能把已有 WebKit 浏览器测试当作本工程安装成功的证据。
+当前开发机器只有 Command Line Tools，没有完整 Xcode、iOS SDK 或模拟器。基础工程已在 [云端运行 48455305408](https://github.com/daiss1984/Groovebox/actions/runs/48455305408)（提交 `01316bd3`）使用 Xcode 16.4 / iOS Simulator 18.5 SDK 得到 `BUILD SUCCEEDED`。**真机签名、IPA 导出和真机运行仍未验证**；不能把已有 WebKit 浏览器测试或模拟器 SDK 编译当作真机安装成功的证据。新增原生 UI 测试当前仅完成本地静态检查，等待云端实际运行。
 
 已执行 `sh ios/checks/check.sh`：真实编译/运行 Foundation 地址和文件名测试；解析 Swift 语法；校验工程 plist、scheme、文件引用、iOS 17/自动签名设置和不透明 1024 图标。此脚本不替代 iOS SDK 编译或运行。
 
@@ -38,7 +38,7 @@ xcodebuild -project ios/Groovebox.xcodeproj -scheme Groovebox \
 - **普通网页跳转 OAuth 尚未打通。** 当前授权链接去 Safari，而多个后端的 OAuth pending state 依赖原 WK Cookie；Safari 与 App 存储隔离，不能声称登录已可用。没有使用不安全的 Cookie/令牌复制桥。设备码、二维码、手动凭证等不依赖相同浏览器 Cookie 的路径需按具体服务另行真机验证。完整 OAuth 需要后续专门设计受支持的原生授权回调协议。
 - **blob/ZIP 下载接口已写，未在 iOS 实机验证。** 需验证小/大音频、ZIP、长中文名、空间不足、取消、分享保存及 App 重启后打开本地文件。外站重定向下载会被取消并提示；网页直接导出的 blob 依赖实际 iOS WebKit 行为。未做原生下载进度、断点续传或已下载文件删除 UI。
 - **后台播放、锁屏、耳机控制和离线恢复未验证。** 未启用未经验证的 `UIBackgroundModes=audio`，不承诺持续后台运行；当前未做原生 AVPlayer 播放器。
-- 首次编译可能暴露 iOS SDK API/签名问题，必须以完整 Xcode 构建结果为准。还需在真实 iPhone 上验证导入、删除确认、搜索、窄屏键盘、安全区、YouTube 子框架和服务端掉线重试。
+- 后续工程和测试变更仍需完整 Xcode 构建，真机签名问题尚待处理。还需在真实 iPhone 上验证导入、删除确认、搜索、窄屏键盘、安全区、YouTube 子框架和服务端掉线重试。
 - 配置 HTTPS 地址并不等于部署服务。本工程不负责服务器公网部署；受保护反向代理、跨站 Cookie、证书与存储容量均需结合实际部署验证。
 
 下载接口参考 Apple 的 [WKDownloadDelegate](https://developer.apple.com/documentation/webkit/wkdownloaddelegate)；接口实现存在不等于所有 iOS 版本和导出路径已验收。
@@ -46,3 +46,20 @@ xcodebuild -project ios/Groovebox.xcodeproj -scheme Groovebox \
 ## 隐私声明范围
 
 `PrivacyInfo.xcprivacy` 已作为工程资源加入 App，只声明本 App 使用 UserDefaults 保存服务器设置，对应 `NSPrivacyAccessedAPICategoryUserDefaults` / `CA92.1`。依据 [Apple TN3183](https://developer.apple.com/documentation/technotes/tn3183-adding-required-reason-api-entries-to-your-privacy-manifest)。实际发行前仍需按最终 App、服务器及第三方服务的数据处理重新审查隐私说明和商店披露；此声明不推测或代表远程网页、后端或第三方服务的数据收集行为。
+
+## 原生配置 UI 测试
+
+`GrooveboxUITests` 已加入 shared scheme，只有一个连续场景：拒绝 HTTP → 拒绝 URL 内凭据 → 连接 `https://127.0.0.1:1/` 得到失败页 → 点击重试 → 更换地址 → 终止并重新启动 App → 在设置中核对原地址持久保存。不依赖真实网盘、公网服务器或 Apple 账号；不向产品添加测试后门。请使用全新模拟器，测试结束会保留该无效测试地址以验证真实持久化。
+
+安装完整 Xcode 后，先启动一个全新 iPhone 模拟器，将下面 UDID 替换为该设备：
+
+```sh
+xcodebuild -project ios/Groovebox.xcodeproj -scheme Groovebox \
+  -destination 'platform=iOS Simulator,id=SIMULATOR_UDID' \
+  -derivedDataPath /tmp/groovebox-ios-ui \
+  -resultBundlePath /tmp/groovebox-ios-ui.xcresult \
+  CODE_SIGNING_ALLOWED=NO \
+  -only-testing:GrooveboxUITests/ServerConfigurationTests test
+```
+
+本轮未在本机运行此 UI 测试，不能将 Swift 语法或工程结构检查当作 UI 测试通过。

@@ -6,7 +6,7 @@ TEMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/groovebox-ios-check.XXXXXX")
 trap 'rm -rf "$TEMP_DIR"' EXIT HUP INT TERM
 swiftc Groovebox/ServerAddress.swift checks/AddressChecks.swift -o "$TEMP_DIR/address-checks"
 "$TEMP_DIR/address-checks"
-swiftc -frontend -parse Groovebox/GrooveboxApp.swift Groovebox/PlayerWebView.swift Groovebox/ServerAddress.swift
+swiftc -frontend -parse Groovebox/GrooveboxApp.swift Groovebox/PlayerWebView.swift Groovebox/ServerAddress.swift GrooveboxUITests/ServerConfigurationTests.swift
 plutil -lint Groovebox/PrivacyInfo.xcprivacy Groovebox/Info.plist Groovebox.xcodeproj/project.pbxproj
 python3 - <<'PY'
 import json, plistlib, struct, subprocess, xml.etree.ElementTree as ET
@@ -28,7 +28,19 @@ privacy=plistlib.loads(Path('Groovebox/PrivacyInfo.xcprivacy').read_bytes())
 assert privacy=={'NSPrivacyAccessedAPITypes':[{'NSPrivacyAccessedAPIType':'NSPrivacyAccessedAPICategoryUserDefaults','NSPrivacyAccessedAPITypeReasons':['CA92.1']}]}
 print('PASS bundled privacy manifest: app-only UserDefaults reason CA92.1')
 info=plistlib.loads(Path('Groovebox/Info.plist').read_bytes());assert 'UIBackgroundModes' not in info and 'NSAppTransportSecurity' not in info
-ET.parse('Groovebox.xcodeproj/xcshareddata/xcschemes/Groovebox.xcscheme')
+scheme=ET.parse('Groovebox.xcodeproj/xcshareddata/xcschemes/Groovebox.xcscheme')
+test_target='B50000000000000000000001'
+assert test_target in o[p['rootObject']]['targets']
+assert o[test_target]['productType']=='com.apple.product-type.bundle.ui-testing'
+assert o['B90000000000000000000002']['target']=='A50000000000000000000001'
+assert 'B90000000000000000000002' in o[test_target]['dependencies']
+assert (Path('GrooveboxUITests')/o['B20000000000000000000001']['path']).exists()
+assert o['B10000000000000000000001']['fileRef']=='B20000000000000000000001'
+assert 'B10000000000000000000001' in o['B40000000000000000000001']['files']
+assert scheme.find('.//TestAction/Testables/TestableReference/BuildableReference').get('BlueprintIdentifier')==test_target
+for c in ['B80000000000000000000001','B80000000000000000000002']:
+ assert o[c]['buildSettings']['TEST_TARGET_NAME']=='Groovebox'
+print('PASS UI test target/source/dependency and shared scheme references (static only)')
 icon=Path('Groovebox/Assets.xcassets/AppIcon.appiconset/AppIcon.png').read_bytes()
 assert struct.unpack('>II',icon[16:24])==(1024,1024) and icon[25]==2
 print('PASS Xcode project references, signing/iOS17 settings, scheme, plist and opaque 1024 icon (static only)')

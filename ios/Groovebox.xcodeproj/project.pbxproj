@@ -4,6 +4,19 @@
  classes = {};
  objectVersion = 56;
  objects = {
+  B10000000000000000000001 = {isa = PBXBuildFile; fileRef = B20000000000000000000001; };
+  B20000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerConfigurationTests.swift; sourceTree = "<group>"; };
+  B20000000000000000000002 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = GrooveboxUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+  B30000000000000000000001 = {isa = PBXGroup; path = GrooveboxUITests; sourceTree = "<group>"; children = (B20000000000000000000001); };
+  B40000000000000000000001 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (B10000000000000000000001); runOnlyForDeploymentPostprocessing = 0; };
+  B40000000000000000000002 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+  B40000000000000000000003 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+  B50000000000000000000001 = {isa = PBXNativeTarget; buildConfigurationList = B70000000000000000000001; buildPhases = (B40000000000000000000001,B40000000000000000000002,B40000000000000000000003); buildRules = (); dependencies = (B90000000000000000000002); name = GrooveboxUITests; productName = GrooveboxUITests; productReference = B20000000000000000000002; productType = "com.apple.product-type.bundle.ui-testing"; };
+  B70000000000000000000001 = {isa = XCConfigurationList; buildConfigurations = (B80000000000000000000001,B80000000000000000000002); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+  B80000000000000000000001 = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = com.shaoshuaidai.musicer.groovebox.ios.uitests; PRODUCT_NAME = "$(TARGET_NAME)"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; TARGETED_DEVICE_FAMILY = 1; TEST_TARGET_NAME = Groovebox; }; name = Debug; };
+  B80000000000000000000002 = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = com.shaoshuaidai.musicer.groovebox.ios.uitests; PRODUCT_NAME = "$(TARGET_NAME)"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; TARGETED_DEVICE_FAMILY = 1; TEST_TARGET_NAME = Groovebox; }; name = Release; };
+  B90000000000000000000001 = {isa = PBXContainerItemProxy; containerPortal = A60000000000000000000001; proxyType = 1; remoteGlobalIDString = A50000000000000000000001; remoteInfo = Groovebox; };
+  B90000000000000000000002 = {isa = PBXTargetDependency; target = A50000000000000000000001; targetProxy = B90000000000000000000001; };
   A10000000000000000000001 = {isa = PBXBuildFile; fileRef = A20000000000000000000001; };
   A10000000000000000000002 = {isa = PBXBuildFile; fileRef = A20000000000000000000002; };
   A10000000000000000000003 = {isa = PBXBuildFile; fileRef = A20000000000000000000003; };
@@ -16,14 +29,14 @@
   A20000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
   A20000000000000000000006 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Groovebox.app; sourceTree = BUILT_PRODUCTS_DIR; };
   A20000000000000000000007 = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
-  A30000000000000000000001 = {isa = PBXGroup; children = (A30000000000000000000002,A30000000000000000000003); sourceTree = "<group>"; };
+  A30000000000000000000001 = {isa = PBXGroup; children = (A30000000000000000000002,B30000000000000000000001,A30000000000000000000003); sourceTree = "<group>"; };
   A30000000000000000000002 = {isa = PBXGroup; path = Groovebox; sourceTree = "<group>"; children = (A20000000000000000000001,A20000000000000000000002,A20000000000000000000003,A20000000000000000000004,A20000000000000000000005,A20000000000000000000007); };
-  A30000000000000000000003 = {isa = PBXGroup; name = Products; sourceTree = "<group>"; children = (A20000000000000000000006); };
+  A30000000000000000000003 = {isa = PBXGroup; name = Products; sourceTree = "<group>"; children = (A20000000000000000000006,B20000000000000000000002); };
   A40000000000000000000001 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000001,A10000000000000000000002,A10000000000000000000003); runOnlyForDeploymentPostprocessing = 0; };
   A40000000000000000000002 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000004,A10000000000000000000005); runOnlyForDeploymentPostprocessing = 0; };
   A40000000000000000000003 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
   A50000000000000000000001 = {isa = PBXNativeTarget; buildConfigurationList = A70000000000000000000002; buildPhases = (A40000000000000000000001,A40000000000000000000003,A40000000000000000000002); buildRules = (); dependencies = (); name = Groovebox; productName = Groovebox; productReference = A20000000000000000000006; productType = "com.apple.product-type.application"; };
-  A60000000000000000000001 = {isa = PBXProject; attributes = {BuildIndependentTargetsInParallel = YES; LastSwiftUpdateCheck = 1600; LastUpgradeCheck = 1600; TargetAttributes = {A50000000000000000000001 = {CreatedOnToolsVersion = 16.0; ProvisioningStyle = Automatic; }; }; }; buildConfigurationList = A70000000000000000000001; compatibilityVersion = "Xcode 14.0"; developmentRegion = zh_CN; hasScannedForEncodings = 0; knownRegions = (zh_CN,en,Base); mainGroup = A30000000000000000000001; productRefGroup = A30000000000000000000003; projectDirPath = ""; projectRoot = ""; targets = (A50000000000000000000001); };
+  A60000000000000000000001 = {isa = PBXProject; attributes = {BuildIndependentTargetsInParallel = YES; LastSwiftUpdateCheck = 1600; LastUpgradeCheck = 1600; TargetAttributes = {B50000000000000000000001 = {CreatedOnToolsVersion = 16.0; ProvisioningStyle = Automatic; TestTargetID = A50000000000000000000001; }; A50000000000000000000001 = {CreatedOnToolsVersion = 16.0; ProvisioningStyle = Automatic; }; }; }; buildConfigurationList = A70000000000000000000001; compatibilityVersion = "Xcode 14.0"; developmentRegion = zh_CN; hasScannedForEncodings = 0; knownRegions = (zh_CN,en,Base); mainGroup = A30000000000000000000001; productRefGroup = A30000000000000000000003; projectDirPath = ""; projectRoot = ""; targets = (A50000000000000000000001,B50000000000000000000001); };
   A70000000000000000000001 = {isa = XCConfigurationList; buildConfigurations = (A80000000000000000000001,A80000000000000000000002); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
   A70000000000000000000002 = {isa = XCConfigurationList; buildConfigurations = (A80000000000000000000003,A80000000000000000000004); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
   A80000000000000000000001 = {isa = XCBuildConfiguration; buildSettings = {CLANG_ENABLE_MODULES = YES; CLANG_ENABLE_OBJC_ARC = YES; SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SWIFT_VERSION = 5.0; DEBUG_INFORMATION_FORMAT = dwarf; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG; }; name = Debug; };
